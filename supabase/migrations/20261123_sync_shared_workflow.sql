@@ -1,7 +1,20 @@
 BEGIN;
 
 CREATE TABLE IF NOT EXISTS public.workflow_records (
-  record_type TEXT NOT NULL CHECK (record_type IN ('customer', 'quotation', 'job', 'invoice')),
+  record_type TEXT NOT NULL CHECK (record_type IN (
+    'customer',
+    'quotation',
+    'job',
+    'invoice',
+    'job_document',
+    'pnl_report',
+    'vendor',
+    'vendor_bill',
+    'field_task',
+    'procurement_request',
+    'petty_cash',
+    'debit_note'
+  )),
   record_id TEXT NOT NULL,
   payload JSONB NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
   updated_by UUID NOT NULL REFERENCES public.profiles(id),
@@ -15,12 +28,27 @@ ALTER TABLE public.workflow_records
   DROP CONSTRAINT IF EXISTS workflow_records_record_type_check;
 ALTER TABLE public.workflow_records
   ADD CONSTRAINT workflow_records_record_type_check
-  CHECK (record_type IN ('customer', 'quotation', 'job', 'invoice'));
+  CHECK (record_type IN (
+    'customer',
+    'quotation',
+    'job',
+    'invoice',
+    'job_document',
+    'pnl_report',
+    'vendor',
+    'vendor_bill',
+    'field_task',
+    'procurement_request',
+    'petty_cash',
+    'debit_note'
+  ));
 
 CREATE INDEX IF NOT EXISTS workflow_records_updated_at_idx
   ON public.workflow_records (updated_at DESC);
 
 ALTER TABLE public.workflow_records ENABLE ROW LEVEL SECURITY;
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.workflow_records TO authenticated;
 
 DROP POLICY IF EXISTS "Internal users read shared workflow records" ON public.workflow_records;
 CREATE POLICY "Internal users read shared workflow records"
@@ -196,7 +224,7 @@ DECLARE
   notification_title TEXT;
   notification_message TEXT;
   notification_tab TEXT;
-  source_key TEXT;
+  notification_source_key TEXT;
   item_label TEXT;
   customer_label TEXT;
 BEGIN
@@ -247,14 +275,14 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  source_key := NEW.record_type || ':' || NEW.record_id || ':'
+  notification_source_key := NEW.record_type || ':' || NEW.record_id || ':'
     || COALESCE(workflow_stage, NEW.payload ->> 'status', 'created')
     || ':' || NEW.updated_at::TEXT;
 
   INSERT INTO public.notifications (user_id, source_key, title, message, target_tab)
-  SELECT profiles.id, source_key, notification_title, notification_message, notification_tab
+  SELECT profiles.id, notification_source_key, notification_title, notification_message, notification_tab
   FROM public.profiles
-  WHERE profiles.role = recipient_role
+  WHERE profiles.role::TEXT = recipient_role
   ON CONFLICT (user_id, source_key) DO NOTHING;
 
   RETURN NEW;
@@ -278,7 +306,7 @@ BEGIN
     ) THEN
       EXECUTE 'ALTER PUBLICATION supabase_realtime ADD TABLE public.workflow_records';
     END IF;
-    IF NOT EXISTS (
+    IF to_regclass('public.notifications') IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM pg_publication_tables
       WHERE pubname = 'supabase_realtime'
         AND schemaname = 'public'
@@ -289,5 +317,7 @@ BEGIN
   END IF;
 END;
 $$;
+
+NOTIFY pgrst, 'reload schema';
 
 COMMIT;

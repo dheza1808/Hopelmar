@@ -6,6 +6,7 @@ import {
   FieldTask,
   Invoice,
   Job,
+  JobActivityLog,
   JobDocument,
   JobStatus,
   PnlReport,
@@ -48,13 +49,16 @@ interface AuthContextType {
   procurementRequests: ProcurementRequest[];
   pettyCashEntries: PettyCashEntry[];
   debitNotes: DebitNote[];
+  activityLogs: JobActivityLog[];
   selectedCustomerId: string | null;
   setSelectedCustomerId: (id: string | null) => void;
 
   // Actions
   addCustomer: (customer: Omit<CustomerAccount, 'id' | 'code' | 'totalJobs' | 'activeJobs' | 'closedJobs'>) => void;
+  updateCustomerInfo: (customerId: string, updates: Partial<Pick<CustomerAccount, 'companyName' | 'contactPerson' | 'email' | 'phone' | 'address' | 'creditTerms'>>) => void;
   addJob: (job: Omit<AssignedJob, 'id'>) => void;
   updateJobStatus: (jobId: string, status: JobStatus) => void;
+  updateJobShipmentInfo: (jobId: string, info: Partial<Pick<Job, 'carrierName' | 'vesselOrFlight' | 'containerNo' | 'blNumber' | 'etd' | 'eta' | 'origin' | 'destination' | 'status' | 'trackingUrl' | 'shipmentNote'>>) => void;
   addDocument: (document: Omit<JobDocument, 'id' | 'uploadedAt'>) => void;
   updateDocumentStatus: (documentId: string, status: JobDocument['status']) => void;
   addQuotation: (quotation: Omit<Quotation, 'id' | 'estimatedMargin' | 'workflowStage' | 'revisionNumber' | 'customerType'> & Partial<Pick<Quotation, 'workflowStage' | 'revisionNumber' | 'customerType'>>) => void;
@@ -71,6 +75,8 @@ interface AuthContextType {
   sendInvoiceToCustomer: (invoiceId: string) => void;
   createPnlReport: () => void;
   addVendor: (vendor: Omit<Vendor, 'id'>) => void;
+  updateVendorInfo: (vendorId: string, updates: Partial<Pick<Vendor, 'name' | 'type' | 'contact'>>) => void;
+  deleteVendor: (vendorId: string) => void;
   addVendorBill: (bill: Omit<VendorBill, 'id' | 'reconciled'>) => void;
   reconcileVendorBill: (billId: string) => void;
   addFieldTask: (task: Omit<FieldTask, 'id' | 'completed'>) => void;
@@ -176,6 +182,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [procurementRequests, setProcurementRequests] = usePersistentState<ProcurementRequest[]>('procurement-requests', []);
   const [pettyCashEntries, setPettyCashEntries] = usePersistentState<PettyCashEntry[]>('petty-cash', []);
   const [debitNotes, setDebitNotes] = usePersistentState<DebitNote[]>('debit-notes', []);
+  const [activityLogs, setActivityLogs] = usePersistentState<JobActivityLog[]>('activity-logs', []);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const workflowReady = useRef(false);
   const workflowSnapshot = useRef(new Map<string, string>());
@@ -512,7 +519,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (error) {
         console.error('Failed to sync shared workflow data.', error);
         if (active) {
-          setAuthError('Data workflow bersama gagal dimuat. Pastikan migrasi shared workflow dan workflow extras sudah dijalankan.');
+          const detail = error instanceof Error
+            ? error.message
+            : typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
+              ? error.message
+              : String(error);
+          setAuthError(`Data workflow bersama gagal dimuat: ${detail}`);
           setWorkflowLoading(false);
         }
       }
@@ -647,6 +659,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const logActivity = (jobId: string, jobNo: string, action: string) => {
+    setActivityLogs((prev) => [{
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      jobId,
+      jobNo,
+      actorName: user?.fullName || user?.email || 'Staff',
+      actorRole: user?.role || 'staff',
+      action,
+      createdAt: new Date().toLocaleString('id-ID'),
+    }, ...prev].slice(0, 200));
+  };
+
   const addCustomer = (data: Omit<CustomerAccount, 'id' | 'code' | 'totalJobs' | 'activeJobs' | 'closedJobs'>) => {
     const nextSeq = String(customers.length + 1).padStart(4, '0');
     const newCust: CustomerAccount = {
@@ -658,6 +682,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       closedJobs: 0,
     };
     setCustomers(prev => [newCust, ...prev]);
+  };
+
+  const updateCustomerInfo = (
+    customerId: string,
+    updates: Partial<Pick<CustomerAccount, 'companyName' | 'contactPerson' | 'email' | 'phone' | 'address' | 'creditTerms'>>,
+  ) => {
+    if (!customers.some((c) => c.id === customerId)) {
+      throw new Error('Customer tidak ditemukan.');
+    }
+    if (updates.companyName !== undefined && !updates.companyName.trim()) {
+      throw new Error('Nama perusahaan wajib diisi.');
+    }
+    setCustomers((prev) => prev.map((c) => (c.id === customerId ? { ...c, ...updates } : c)));
+  };
+
+  const updateJobShipmentInfo = (
+    jobId: string,
+    info: Partial<Pick<Job, 'carrierName' | 'vesselOrFlight' | 'containerNo' | 'blNumber' | 'etd' | 'eta' | 'origin' | 'destination' | 'status' | 'trackingUrl' | 'shipmentNote'>>,
+  ) => {
+    const targetJob = jobs.find((item) => item.id === jobId);
+    if (!targetJob) {
+      throw new Error('Job Order tidak ditemukan.');
+    }
+    setJobs((prev) => prev.map((item) => (
+      item.id === jobId
+        ? {
+            ...item,
+            ...info,
+            etdEta: info.etd || info.eta
+              ? `${info.etd ?? item.etd} / ${info.eta ?? item.eta}`
+              : item.etdEta,
+          }
+        : item
+    )));
+    logActivity(jobId, targetJob.jobNo, `Memperbarui info shipment${info.carrierName ? ` (${info.carrierName})` : ''}`);
   };
 
   const addJob = (data: Omit<AssignedJob, 'id'>) => {
@@ -831,6 +890,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       margin: quotation.estimatedMargin,
     }, ...prev]);
     updateQuotationStage(quotationId, 'job_created', 'Approved');
+    logActivity(job.id, jobNumber, 'Menerbitkan Job Order dari quotation');
   };
 
   const completeEximWork = (jobId: string, incoterm: string, documentsComplete: boolean) => {
@@ -851,6 +911,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           status: 'delivered',
         }
       : item));
+    logActivity(jobId, job.jobNo, `Menyelesaikan pekerjaan Exim (Job Done · Incoterm ${incoterm.trim()})`);
   };
 
   const decideAdditionalCost = (jobId: string, hasAdditionalCost: boolean) => {
@@ -862,6 +923,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setJobs((prev) => prev.map((item) => item.id === jobId
       ? { ...item, workflowStage: currentStage }
       : item));
+    logActivity(jobId, job.jobNo, hasAdditionalCost ? 'Menandai ada biaya tambahan' : 'Konfirmasi tidak ada biaya tambahan');
   };
 
   const saveAdditionalCost = (jobId: string, amount: number) => {
@@ -875,6 +937,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setJobs((prev) => prev.map((item) => item.id === jobId
       ? { ...item, additionalCost: amount, workflowStage: 'ready_for_invoice' }
       : item));
+    logActivity(jobId, job.jobNo, `Menyimpan biaya tambahan Rp ${amount.toLocaleString('id-ID')}`);
   };
 
   const createInvoiceForJob = (jobId: string) => {
@@ -914,6 +977,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setJobs((prev) => prev.map((item) => item.id === jobId
       ? { ...item, workflowStage: 'invoiced' }
       : item));
+    logActivity(jobId, job.jobNo, `Membuat invoice ${invoice.invoiceNo}`);
   };
 
   const sendInvoiceToCustomer = (invoiceId: string) => {
@@ -924,6 +988,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setInvoices((prev) => prev.map((item) => item.id === invoiceId
       ? { ...item, deliveryStatus: 'sent' }
       : item));
+    logActivity(invoice.jobId, invoice.jobNo, `Mengirim invoice ${invoice.invoiceNo} ke customer`);
   };
 
   const createPnlReport = () => {
@@ -954,6 +1019,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const addVendor = (data: Omit<Vendor, 'id'>) => {
     if (!data.name.trim()) throw new Error('Nama vendor wajib diisi.');
     setVendors((prev) => [{ ...data, id: `vendor-${Date.now()}` }, ...prev]);
+  };
+
+  const updateVendorInfo = (vendorId: string, updates: Partial<Pick<Vendor, 'name' | 'type' | 'contact'>>) => {
+    if (!vendors.some((v) => v.id === vendorId)) {
+      throw new Error('Vendor tidak ditemukan.');
+    }
+    if (updates.name !== undefined && !updates.name.trim()) {
+      throw new Error('Nama vendor wajib diisi.');
+    }
+    setVendors((prev) => prev.map((v) => (v.id === vendorId ? { ...v, ...updates } : v)));
+  };
+
+  const deleteVendor = (vendorId: string) => {
+    setVendors((prev) => prev.filter((v) => v.id !== vendorId));
   };
 
   const addVendorBill = (data: Omit<VendorBill, 'id' | 'reconciled'>) => {
@@ -1075,11 +1154,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         procurementRequests,
         pettyCashEntries,
         debitNotes,
+        activityLogs,
         selectedCustomerId,
         setSelectedCustomerId,
         addCustomer,
+        updateCustomerInfo,
         addJob,
         updateJobStatus,
+        updateJobShipmentInfo,
         addDocument,
         updateDocumentStatus,
         addQuotation,
@@ -1096,6 +1178,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sendInvoiceToCustomer,
         createPnlReport,
         addVendor,
+        updateVendorInfo,
+        deleteVendor,
         addVendorBill,
         reconcileVendorBill,
         addFieldTask,

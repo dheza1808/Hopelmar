@@ -118,6 +118,19 @@ export interface Job extends AssignedJob {
   incoterm: string;
   documentsComplete: boolean;
   additionalCost: number;
+  carrierName?: string;
+  trackingUrl?: string;
+  shipmentNote?: string;
+}
+
+export interface JobActivityLog {
+  id: string;
+  jobId: string;
+  jobNo: string;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  createdAt: string;
 }
 
 export type QuotationWorkflowStage =

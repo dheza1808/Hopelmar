@@ -12,7 +12,6 @@ import {
   FolderOpen,
   ReceiptText,
   CreditCard,
-  ShoppingCart,
   Wallet,
   Scale,
   History,
@@ -31,7 +30,6 @@ export const roleNavItems: Record<UserRole, { id: string; label: string; icon: t
   sales_support: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'job-history', label: 'Job Order History', icon: History },
-    { id: 'customers', label: 'Master Customer', icon: Users },
     { id: 'job-orders', label: 'Job Order', icon: BriefcaseBusiness },
     { id: 'extra-costs', label: 'Biaya Tambahan', icon: Coins },
     { id: 'vendors', label: 'Data Vendor/Agent', icon: ContactRound },
@@ -47,13 +45,11 @@ export const roleNavItems: Record<UserRole, { id: string; label: string; icon: t
     { id: 'job-history', label: 'Job Order History', icon: History },
     { id: 'billing', label: 'Billing/Invoice', icon: ReceiptText },
     { id: 'payments', label: 'Pembayaran Masuk', icon: CreditCard },
-    { id: 'procurement', label: 'Pengadaan Internal', icon: ShoppingCart },
     { id: 'petty-cash', label: 'Petty Cash', icon: Wallet },
   ],
   accounting: [
     { id: 'dashboard', label: 'Dashboard Keuangan', icon: LayoutDashboard },
     { id: 'job-history', label: 'Job Order History', icon: History },
-    { id: 'billing', label: 'Invoice', icon: ReceiptText },
     { id: 'pnl-data', label: 'Data PNL', icon: BarChart3 },
     { id: 'margin-report', label: 'Laporan Margin', icon: Scale },
   ],
@@ -68,14 +64,14 @@ const roleLabels: Record<UserRole, string> = {
   sales_marketing: 'Sales & Marketing',
   sales_support: 'Sales Support',
   exim: 'Exim',
-  admin_invoice: 'Admin Invoice + Pengadaan',
+  admin_invoice: 'Admin Invoice',
   accounting: 'Accounting',
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => {
   const { logout, role, setSelectedCustomerId } = useAuth();
 
-  const handleNavClick = (tab: string) => {
+  const handleNavClick = (tab: string) => {908
     setActiveTab(tab);
     if (tab !== 'customers') setSelectedCustomerId(null);
   };
@@ -85,7 +81,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
   return (
     <aside className="w-[240px] bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-[calc(100vh-60px)] font-['Plus_Jakarta_Sans',sans-serif]">
       {/* Active Perspective Card */}
-      <div className="px-2.5 pb-0.5 pt-px">
+      <div className="px-2.5 pb-0.5 pt-2.5">
        <div className="p-2.5 bg-slate-50/70 border border-slate-200/80 rounded-xl flex items-center justify-between">
           <div>
             <div className="text-[9px] font-medium text-slate-400 uppercase tracking-wide">Active Perspective</div>

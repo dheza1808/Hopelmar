@@ -27,6 +27,8 @@ export const SalesDashboard: React.FC<SalesDashboardProps> = ({
 }) => {
   const { jobs } = useAuth();
   const [filterMode, setFilterMode] = useState<'All' | 'Sea' | 'Air'>('All');
+  const [currentPage, setCurrentPage] = useState(1);
+  const ITEMS_PER_PAGE = 10;
 
   const recentJobs = [
     {
@@ -86,6 +88,17 @@ export const SalesDashboard: React.FC<SalesDashboardProps> = ({
     if (filterMode === 'Air') return job.mode.includes('Air');
     return true;
   });
+
+  const totalPages = Math.max(1, Math.ceil(filteredJobs.length / ITEMS_PER_PAGE));
+  const paginatedJobs = filteredJobs.slice(
+    (currentPage - 1) * ITEMS_PER_PAGE,
+    currentPage * ITEMS_PER_PAGE
+  );
+
+  const handleFilterChange = (mode: 'All' | 'Sea' | 'Air') => {
+    setFilterMode(mode);
+    setCurrentPage(1);
+  };
 
   return (
     <div className="space-y-5 font-['Plus_Jakarta_Sans',sans-serif]">
@@ -323,15 +336,15 @@ export const SalesDashboard: React.FC<SalesDashboardProps> = ({
           <div className="flex items-center gap-2">
             <div className="bg-slate-100 p-0.5 rounded-lg flex items-center text-xs">
               <button
-                onClick={() => setFilterMode('All')}
+                onClick={() => handleFilterChange('All')}
                 className={`px-3 py-1 rounded-md font-semibold text-xs transition ${
                   filterMode === 'All' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                All (5)
+                All ({recentJobs.length})
               </button>
               <button
-                onClick={() => setFilterMode('Sea')}
+                onClick={() => handleFilterChange('Sea')}
                 className={`px-3 py-1 rounded-md font-semibold text-xs transition ${
                   filterMode === 'Sea' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -339,7 +352,7 @@ export const SalesDashboard: React.FC<SalesDashboardProps> = ({
                 Sea Freight
               </button>
               <button
-                onClick={() => setFilterMode('Air')}
+                onClick={() => handleFilterChange('Air')}
                 className={`px-3 py-1 rounded-md font-semibold text-xs transition ${
                   filterMode === 'Air' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -370,7 +383,7 @@ export const SalesDashboard: React.FC<SalesDashboardProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredJobs.map((job) => (
+              {paginatedJobs.map((job) => (
                 <tr key={job.id} className="hover:bg-slate-50/70 transition-colors">
                   <td className="py-3 px-4 font-mono font-bold">
                     <span className="text-[#b91c1c] font-bold">#</span>
@@ -413,24 +426,47 @@ export const SalesDashboard: React.FC<SalesDashboardProps> = ({
         {/* Table Pagination */}
         <div className="p-3 border-t border-slate-100 bg-slate-50/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
           <div>
-            Showing <strong>5</strong> of <strong>28</strong> running consignments for Sales PIC Andi Pratama
+            Showing{' '}
+            <strong>{Math.min((currentPage - 1) * ITEMS_PER_PAGE + 1, filteredJobs.length)}</strong>
+            {' – '}
+            <strong>{Math.min(currentPage * ITEMS_PER_PAGE, filteredJobs.length)}</strong>
+            {' of '}
+            <strong>{filteredJobs.length}</strong> shipments
           </div>
           <div className="flex items-center gap-1">
-            <button className="px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-600 disabled:opacity-50 text-xs">
-              Previous
+            {/* Back / Previous */}
+            <button
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+              disabled={currentPage === 1}
+              className="px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 text-xs flex items-center gap-1 transition"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              Back
             </button>
-            <button className="px-2.5 py-1 rounded bg-[#b91c1c] text-white font-bold text-xs">
-              1
-            </button>
-            <button className="px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-xs">
-              2
-            </button>
-            <span className="px-1 text-slate-400">...</span>
-            <button className="px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-xs">
-              6
-            </button>
-            <button className="px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-xs">
+
+            {/* Page numbers */}
+            {Array.from({ length: totalPages }, (_, i) => i + 1).map(page => (
+              <button
+                key={page}
+                onClick={() => setCurrentPage(page)}
+                className={`px-2.5 py-1 rounded text-xs font-semibold transition ${
+                  page === currentPage
+                    ? 'bg-[#b91c1c] text-white font-bold'
+                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {page}
+              </button>
+            ))}
+
+            {/* Next */}
+            <button
+              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+              disabled={currentPage === totalPages}
+              className="px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 text-xs flex items-center gap-1 transition"
+            >
               Next
+              <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>

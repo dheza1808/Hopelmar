@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Shield, KeyRound, Eye, EyeOff, ArrowRight } from 'lucide-react';
 import hopelmarLogo from '../../assets/hopelmar-logo.jpeg';
+import shipBackground from '../../assets/hopelmar-login-ship.png';
 
 export const Login: React.FC = () => {
   const { login, authError } = useAuth();
@@ -29,13 +30,17 @@ export const Login: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] flex flex-col justify-center items-center p-4 relative overflow-hidden font-['Plus_Jakarta_Sans',sans-serif]">
-      {/* Ambient Glows */}
-      <div className="absolute top-1/4 left-1/4 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-rose-200/25 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute bottom-1/4 right-1/4 translate-x-1/2 translate-y-1/2 w-[550px] h-[550px] bg-amber-100/35 rounded-full blur-3xl pointer-events-none" />
+    <div className="min-h-screen bg-slate-100 flex flex-col justify-center items-center p-4 relative overflow-hidden font-['Plus_Jakarta_Sans',sans-serif]">
+      <img
+        src={shipBackground}
+        alt=""
+        aria-hidden="true"
+        className="absolute inset-0 h-full w-full object-cover object-[58%_center] opacity-30 select-none pointer-events-none"
+      />
+      <div className="absolute inset-0 bg-gradient-to-br from-white/50 via-white/35 to-slate-100/50 pointer-events-none" />
 
       {/* Main Login Card */}
-      <div className="w-full max-w-[430px] bg-white rounded-2xl shadow-xl shadow-slate-200/50 border border-slate-100 p-8 z-10">
+      <div className="w-full max-w-[430px] bg-white rounded-3xl shadow-[0_24px_70px_rgba(15,23,42,0.16)] border border-white/90 p-8 z-10">
         {/* Header */}
         <div className="text-center mb-6">
           <img src={hopelmarLogo} alt="Hopelmar Logistics" className="mx-auto w-52 max-w-full object-contain" />

@@ -1,17 +1,84 @@
 BEGIN;
 
 ALTER TABLE public.profiles ALTER COLUMN role DROP DEFAULT;
-ALTER TABLE public.profiles
-  ALTER COLUMN role TYPE TEXT USING role::TEXT;
 
-UPDATE public.profiles
-SET role = CASE role
-  WHEN 'sales' THEN 'sales_marketing'
-  WHEN 'customer_service' THEN 'exim'
-  WHEN 'finance' THEN 'admin_invoice'
-  WHEN 'manager' THEN 'accounting'
-  ELSE role
+DO $$
+DECLARE
+  role_type RECORD;
+  role_mapping RECORD;
+  old_role_exists BOOLEAN;
+  new_role_exists BOOLEAN;
+BEGIN
+  SELECT namespaces.nspname AS type_schema, types.typname AS type_name, types.typtype
+  INTO role_type
+  FROM pg_attribute AS attributes
+  JOIN pg_type AS types ON types.oid = attributes.atttypid
+  JOIN pg_namespace AS namespaces ON namespaces.oid = types.typnamespace
+  WHERE attributes.attrelid = 'public.profiles'::regclass
+    AND attributes.attname = 'role'
+    AND attributes.attnum > 0
+    AND NOT attributes.attisdropped;
+
+  IF role_type.typtype = 'e' THEN
+    FOR role_mapping IN
+      SELECT * FROM (VALUES
+        ('sales', 'sales_marketing'),
+        ('customer_service', 'exim'),
+        ('finance', 'admin_invoice'),
+        ('manager', 'accounting')
+      ) AS mappings(old_role, new_role)
+    LOOP
+      SELECT EXISTS (
+        SELECT 1
+        FROM pg_enum AS enum_values
+        JOIN pg_type AS types ON types.oid = enum_values.enumtypid
+        JOIN pg_namespace AS namespaces ON namespaces.oid = types.typnamespace
+        WHERE namespaces.nspname = role_type.type_schema
+          AND types.typname = role_type.type_name
+          AND enum_values.enumlabel::TEXT = role_mapping.old_role
+      ) INTO old_role_exists;
+
+      SELECT EXISTS (
+        SELECT 1
+        FROM pg_enum AS enum_values
+        JOIN pg_type AS types ON types.oid = enum_values.enumtypid
+        JOIN pg_namespace AS namespaces ON namespaces.oid = types.typnamespace
+        WHERE namespaces.nspname = role_type.type_schema
+          AND types.typname = role_type.type_name
+          AND enum_values.enumlabel::TEXT = role_mapping.new_role
+      ) INTO new_role_exists;
+
+      IF old_role_exists AND NOT new_role_exists THEN
+        EXECUTE format(
+          'ALTER TYPE %I.%I RENAME VALUE %L TO %L',
+          role_type.type_schema,
+          role_type.type_name,
+          role_mapping.old_role,
+          role_mapping.new_role
+        );
+      ELSIF old_role_exists AND new_role_exists THEN
+        EXECUTE format(
+          'UPDATE public.profiles SET role = %L::%I.%I WHERE role::TEXT = %L',
+          role_mapping.new_role,
+          role_type.type_schema,
+          role_type.type_name,
+          role_mapping.old_role
+        );
+      END IF;
+    END LOOP;
+  ELSE
+    UPDATE public.profiles
+    SET role = CASE role::TEXT
+      WHEN 'sales' THEN 'sales_marketing'
+      WHEN 'customer_service' THEN 'exim'
+      WHEN 'finance' THEN 'admin_invoice'
+      WHEN 'manager' THEN 'accounting'
+      ELSE role::TEXT
+    END
+    WHERE role::TEXT IN ('sales', 'customer_service', 'finance', 'manager');
+  END IF;
 END;
+$$;
 
 ALTER TABLE public.profiles
   ALTER COLUMN role SET DEFAULT 'sales_marketing';
