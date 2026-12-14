@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ExternalLink, LoaderCircle, Trash2, UploadCloud } from 'lucide-react';
 import type { UserProfile } from '../../types';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { uploadFileToCloudinary } from '../../lib/cloudinaryStorage';
 
 const documentTypes = [
   { value: 'npwp_company', label: 'NPWP perusahaan' },
@@ -94,28 +95,14 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
       setErrorMessage('Pilih file dokumen terlebih dahulu.');
       return;
     }
-    if (file.size > 20 * 1024 * 1024) {
-      setErrorMessage('Ukuran file maksimal 20 MB.');
-      return;
-    }
-    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(file.type)) {
-      setErrorMessage('Format file harus PDF, JPG, atau PNG.');
-      return;
-    }
     if (documentType === 'other' && !otherDocumentName.trim()) {
       setErrorMessage('Isi nama dokumen untuk kategori Lainnya.');
       return;
     }
 
     setUploading(true);
-    const safeCustomerKey = customerKey.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const filePath = `${safeCustomerKey}/${Date.now()}-${safeFileName}`;
     try {
-      const { error: uploadError } = await supabase.storage
-        .from('customer-documents')
-        .upload(filePath, file, { contentType: file.type, upsert: false });
-      if (uploadError) throw uploadError;
+      const fileUrl = await uploadFileToCloudinary(file, 'hopelmar-documents');
 
       const name = documentType === 'other'
         ? otherDocumentName.trim()
@@ -126,16 +113,12 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
           customer_key: customerKey,
           document_type: documentType,
           document_name: name,
-          file_path: filePath,
+          file_path: fileUrl,
           uploaded_by: user.id,
         })
         .select('id, document_type, document_name, file_path, created_at')
         .single();
-      if (recordError) {
-        const { error: cleanupError } = await supabase.storage.from('customer-documents').remove([filePath]);
-        if (cleanupError) console.error('Failed to remove an orphaned customer document.', cleanupError);
-        throw recordError;
-      }
+      if (recordError) throw recordError;
 
       setDocuments((current) => {
         const next = [data as CustomerLegalDocument, ...current];
@@ -156,6 +139,10 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
   const openDocument = async (filePath: string) => {
     setErrorMessage('');
     try {
+      if (filePath.startsWith('http')) {
+        window.open(filePath, '_blank', 'noopener,noreferrer');
+        return;
+      }
       const { data, error } = await supabase.storage
         .from('customer-documents')
         .createSignedUrl(filePath, 60);
@@ -175,11 +162,6 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
 
     setErrorMessage('');
     try {
-      const { error: storageError } = await supabase.storage
-        .from('customer-documents')
-        .remove([item.file_path]);
-      if (storageError) throw storageError;
-
       const { error: recordError } = await supabase
         .from('customer_documents')
         .delete()
@@ -240,8 +222,8 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
           </label>
         )}
         <label className="text-[10px] font-bold text-slate-700">
-          File (PDF/JPG/PNG, maks. 20 MB)
-          <input required type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={(event) => setFile(event.target.files?.[0] || null)} className="mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-[10px]" />
+          File (PDF/JPG/PNG/WEBP, maks. 5 MB)
+          <input required type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" onChange={(event) => setFile(event.target.files?.[0] || null)} className="mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-[10px]" />
         </label>
         <button type="submit" disabled={uploading || !isSupabaseConfigured} className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50">
           {uploading ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <UploadCloud className="h-3 w-3" />}

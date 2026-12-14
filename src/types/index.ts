@@ -39,6 +39,8 @@ export interface CustomerAccount {
   status: 'Active Client' | 'Inactive';
   region: string;
   picName?: string;
+  salesPic?: string;
+  createdAt?: string;
   totalRevenue?: number;
 }
 
@@ -118,6 +120,7 @@ export interface Job extends AssignedJob {
   assignedExim?: string;
   incoterm: string;
   documentsComplete: boolean;
+  customsDocumentNotes?: string;
   additionalCost: number;
   carrierName?: string;
   trackingUrl?: string;
@@ -244,6 +247,7 @@ export interface Invoice {
   dueDate: string;
   subtotal: number;
   taxAmount: number;
+  lineItems?: { description: string; amount: number }[];
   status: InvoiceStatus;
   deliveryStatus: 'draft' | 'sent';
   paymentMethod: PaymentMethod;
@@ -280,6 +284,7 @@ export interface FieldTask {
   jobId: string;
   jobNumber: string;
   description: string;
+  phone?: string;
   completed: boolean;
 }
 

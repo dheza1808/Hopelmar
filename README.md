@@ -61,6 +61,7 @@ Customer, quotation, job, dan invoice disinkronkan antar pengguna melalui tabel 
 3. `supabase/migrations/20261123_add_push_device_type.sql`
 4. `supabase/migrations/20261123_sync_shared_workflow.sql`
 5. `supabase/migrations/20261123_sync_workflow_extras.sql`
+6. Setelah migrasi workflow selesai, jalankan `supabase/migrations/20261214_align_supabase_roles.sql` untuk menormalkan role lama (termasuk `exim1`/`exim2`) ke role aplikasi dan memperbarui RLS agar hanya memakai role yang berlaku. Jika tabel dokumen legal customer digunakan, jalankan `supabase/migrations/20261120_add_customer_legal_documents.sql` sebelum migrasi ini.
 
 Data tambahan yang disinkronkan mencakup dokumen Job, PNL, vendor dan tagihan vendor, task lapangan, pengadaan, petty cash, serta debit note. Data lokal yang sudah ada akan disalin ke Supabase saat pengguna dengan role yang berhak login dan sinkronisasi berhasil.
 

@@ -10,7 +10,8 @@ export const InvoicingPage: React.FC<InvoicingPageProps> = ({ role, activeTab, v
   if (role === 'admin_invoice') {
     if (activeTab === 'payments') return <>{views.payments()}</>;
     if (activeTab === 'petty-cash') return <>{views.pettyCash()}</>;
-    return <>{views.invoicing()}</>;
+    if (activeTab === 'billing') return <>{views.invoicing()}</>;
+    return <>{views.dashboard()}</>;
   }
 
   if (activeTab === 'billing') return <>{views.accountingInvoices()}</>;
@@ -18,5 +19,5 @@ export const InvoicingPage: React.FC<InvoicingPageProps> = ({ role, activeTab, v
     return <div className="space-y-5">{views.reports()}{views.reconciliation()}</div>;
   }
   if (activeTab === 'margin-report') return <>{views.reports()}</>;
-  return <div className="space-y-5">{views.dashboard()}{views.reconciliation()}</div>;
+  return <>{views.dashboard()}</>;
 };

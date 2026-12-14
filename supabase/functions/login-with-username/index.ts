@@ -47,10 +47,11 @@ Deno.serve(async (request: Request) => {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
+  const usernamePattern = username.replace(/_/g, '\\_');
   const { data: profile, error: profileError } = await adminClient
     .from('profiles')
     .select('email')
-    .eq('username', username)
+    .ilike('username', usernamePattern)
     .maybeSingle();
 
   if (profileError) {

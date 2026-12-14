@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { uploadFileToCloudinary } from '../../lib/cloudinaryStorage';
 import { 
   Building2, 
   Phone, 
@@ -115,28 +116,14 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
       setDocumentError('Pilih file dokumen terlebih dahulu.');
       return;
     }
-    if (documentFile.size > 20 * 1024 * 1024) {
-      setDocumentError('Ukuran file maksimal 20 MB.');
-      return;
-    }
-    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(documentFile.type)) {
-      setDocumentError('Format file harus PDF, JPG, atau PNG.');
-      return;
-    }
     if (documentType === 'other' && !otherDocumentName.trim()) {
       setDocumentError('Isi nama dokumen untuk kategori Lainnya.');
       return;
     }
 
     setDocumentUploading(true);
-    const safeCustomerKey = customer.accountCode.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const safeFileName = documentFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const filePath = `${safeCustomerKey}/${Date.now()}-${safeFileName}`;
     try {
-      const { error: uploadError } = await supabase.storage
-        .from('customer-documents')
-        .upload(filePath, documentFile, { contentType: documentFile.type, upsert: false });
-      if (uploadError) throw uploadError;
+      const fileUrl = await uploadFileToCloudinary(documentFile, 'hopelmar-documents');
 
       const documentName = documentType === 'other'
         ? otherDocumentName.trim()
@@ -147,16 +134,12 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
           customer_key: customer.accountCode,
           document_type: documentType,
           document_name: documentName,
-          file_path: filePath,
+          file_path: fileUrl,
           uploaded_by: user.id,
         })
         .select('id, customer_key, document_type, document_name, file_path, created_at')
         .single();
-      if (recordError) {
-        const { error: cleanupError } = await supabase.storage.from('customer-documents').remove([filePath]);
-        if (cleanupError) console.error('Failed to remove an orphaned customer document.', cleanupError);
-        throw recordError;
-      }
+      if (recordError) throw recordError;
 
       setCustomerDocuments((current) => {
         const next = [data as CustomerLegalDocument, ...current];
@@ -176,6 +159,10 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
   const handleOpenCustomerDocument = async (filePath: string) => {
     setDocumentError('');
     try {
+      if (filePath.startsWith('http')) {
+        window.open(filePath, '_blank', 'noopener,noreferrer');
+        return;
+      }
       const { data, error } = await supabase.storage
         .from('customer-documents')
         .createSignedUrl(filePath, 60);
@@ -195,11 +182,6 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
 
     setDocumentError('');
     try {
-      const { error: storageError } = await supabase.storage
-        .from('customer-documents')
-        .remove([item.file_path]);
-      if (storageError) throw storageError;
-
       const { error: recordError } = await supabase
         .from('customer_documents')
         .delete()
@@ -487,11 +469,11 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
               </label>
             )}
             <label className="block text-[11px] font-bold text-slate-700">
-              File (PDF, JPG, PNG · maks. 20 MB)
+              File (PDF, JPG, PNG, WEBP · maks. 5 MB)
               <input
                 required
                 type="file"
-                accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
                 onChange={(event) => setDocumentFile(event.target.files?.[0] || null)}
                 className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-[10px]"
               />

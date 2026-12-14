@@ -268,8 +268,7 @@ CREATE POLICY "Internal users can access customer legal documents"
       SELECT 1 FROM public.profiles
       WHERE profiles.id = auth.uid()
         AND profiles.role::TEXT IN (
-          'sales_marketing', 'sales_support', 'exim', 'admin_invoice', 'accounting',
-          'sales', 'customer_service', 'finance', 'manager'
+          'sales_marketing', 'sales_support', 'exim', 'admin_invoice', 'accounting'
         )
     )
   )
@@ -278,8 +277,7 @@ CREATE POLICY "Internal users can access customer legal documents"
       SELECT 1 FROM public.profiles
       WHERE profiles.id = auth.uid()
         AND profiles.role::TEXT IN (
-          'sales_marketing', 'sales_support', 'exim', 'admin_invoice', 'accounting',
-          'sales', 'customer_service', 'finance', 'manager'
+          'sales_marketing', 'sales_support', 'exim', 'admin_invoice', 'accounting'
         )
     )
   );
@@ -385,8 +383,7 @@ CREATE POLICY "Internal users can access private customer documents"
       SELECT 1 FROM public.profiles
       WHERE profiles.id = auth.uid()
         AND profiles.role::TEXT IN (
-          'sales_marketing', 'sales_support', 'exim', 'admin_invoice', 'accounting',
-          'sales', 'customer_service', 'finance', 'manager'
+          'sales_marketing', 'sales_support', 'exim', 'admin_invoice', 'accounting'
         )
     )
   )
@@ -396,8 +393,7 @@ CREATE POLICY "Internal users can access private customer documents"
       SELECT 1 FROM public.profiles
       WHERE profiles.id = auth.uid()
         AND profiles.role::TEXT IN (
-          'sales_marketing', 'sales_support', 'exim', 'admin_invoice', 'accounting',
-          'sales', 'customer_service', 'finance', 'manager'
+          'sales_marketing', 'sales_support', 'exim', 'admin_invoice', 'accounting'
         )
     )
   );

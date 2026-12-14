@@ -71,7 +71,7 @@ interface AuthContextType {
     quotationId: string,
     assignment?: { jobNumber?: string; eximPic?: string; shipmentNote?: string },
   ) => void;
-  completeEximWork: (jobId: string, incoterm: string, documentsComplete: boolean) => void;
+  completeEximWork: (jobId: string, incoterm: string, documentsComplete: boolean, customsDocumentNotes?: string) => void;
   decideAdditionalCost: (jobId: string, hasAdditionalCost: boolean) => void;
   saveAdditionalCost: (jobId: string, amount: number) => void;
   createInvoiceForJob: (jobId: string) => void;
@@ -114,7 +114,8 @@ function usePersistentState<T>(key: string, initialValue: T): [T, Dispatch<SetSt
 }
 
 const normalizeUserRole = (value: unknown): UserRole | null => {
-  switch (value) {
+  const normalizedValue = typeof value === 'string' ? value.trim().toLowerCase() : value;
+  switch (normalizedValue) {
     case 'sales':
     case 'sales_marketing':
       return 'sales_marketing';
@@ -122,6 +123,14 @@ const normalizeUserRole = (value: unknown): UserRole | null => {
       return 'sales_support';
     case 'customer_service':
     case 'exim':
+    case 'exim1':
+    case 'exim2':
+    case 'exim 1':
+    case 'exim 2':
+    case 'exim_1':
+    case 'exim_2':
+    case 'exim-1':
+    case 'exim-2':
       return 'exim';
     case 'finance':
     case 'admin_invoice':
@@ -681,6 +690,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...data,
       id: `c-${Date.now()}`,
       code: `CUS-${nextSeq}`,
+      createdAt: data.createdAt || new Date().toISOString().slice(0, 10),
       totalJobs: 0,
       activeJobs: 0,
       closedJobs: 0,
@@ -912,19 +922,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     logActivity(job.id, jobNumber, 'Menerbitkan Job Order dari quotation');
   };
 
-  const completeEximWork = (jobId: string, incoterm: string, documentsComplete: boolean) => {
+  const completeEximWork = (jobId: string, incoterm: string, documentsComplete: boolean, customsDocumentNotes?: string) => {
     const job = jobs.find((item) => item.id === jobId);
     if (!job || job.workflowStage !== 'exim_work') {
       throw new Error('Job tidak tersedia untuk diselesaikan oleh Exim.');
     }
     if (!incoterm.trim()) throw new Error('Incoterm wajib diisi sebelum job diselesaikan.');
     if (!documentsComplete) throw new Error('Dokumen pengiriman harus lengkap sebelum job diselesaikan.');
+    if (customsDocumentNotes !== undefined && !customsDocumentNotes.trim()) {
+      throw new Error('Daftar dokumen pabean wajib diisi.');
+    }
 
     setJobs((prev) => prev.map((item) => item.id === jobId
       ? {
           ...item,
           incoterm: incoterm.trim(),
           documentsComplete,
+          ...(customsDocumentNotes !== undefined
+            ? { customsDocumentNotes: customsDocumentNotes.trim() }
+            : {}),
           workflowStage: 'needs_extra_cost_decision',
           currentStatus: 'Completed',
           status: 'delivered',
@@ -972,6 +988,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const dueDate = new Date(today);
     dueDate.setDate(dueDate.getDate() + 30);
     const totalSelling = job.sellingPrice + job.additionalCost;
+    const quotation = quotations.find((item) => item.id === job.quotationId);
+    const quotationItems = quotation?.lineItems?.map((item) => ({
+      description: item.description,
+      amount: item.quantity * item.unitPrice,
+    }));
+    const useQuotationItems = Boolean(
+      quotationItems?.length
+      && quotationItems.reduce((sum, item) => sum + item.amount, 0) === job.sellingPrice,
+    );
     const invoice: Invoice = {
       id: `inv-${Date.now()}`,
       jobId,
@@ -985,6 +1010,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       dueDate: dueDate.toLocaleDateString('id-ID'),
       subtotal: totalSelling,
       taxAmount: 0,
+      lineItems: [
+        ...(useQuotationItems
+          ? quotationItems || []
+          : [{
+              description: `${job.serviceType} · ${job.origin} → ${job.destination}`,
+              amount: job.sellingPrice,
+            }]),
+        ...(job.additionalCost > 0
+          ? [{ description: 'Biaya tambahan', amount: job.additionalCost }]
+          : []),
+      ],
       status: 'unpaid',
       deliveryStatus: 'draft',
       paymentMethod: customers.find((customer) => customer.id === job.customerId)?.creditTerms.toLowerCase().includes('cod')
@@ -1089,7 +1125,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addPettyCashEntry = (description: string, amount: number) => {
     if (!description.trim() || !Number.isFinite(amount) || amount <= 0) {
-      throw new Error('Isi deskripsi dan nominal petty cash dengan benar.');
+      throw new Error('Isi deskripsi dan nominal pengeluaran operasional dengan benar.');
     }
     setPettyCashEntries((prev) => [{
       id: `cash-${Date.now()}`,
