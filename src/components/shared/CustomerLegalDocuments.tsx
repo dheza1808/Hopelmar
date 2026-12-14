@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, LoaderCircle, UploadCloud } from 'lucide-react';
+import { ExternalLink, LoaderCircle, Trash2, UploadCloud } from 'lucide-react';
 import type { UserProfile } from '../../types';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
@@ -25,9 +25,18 @@ interface CustomerLegalDocument {
 interface CustomerLegalDocumentsProps {
   customerKey: string;
   user: UserProfile | null;
+  customerId?: string;
+  onLegalityChange?: (customerId: string, isOk: boolean) => void;
+  onDocumentCountChange?: (customerId: string, count: number) => void;
 }
 
-export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({ customerKey, user }) => {
+export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
+  customerKey,
+  user,
+  customerId,
+  onLegalityChange,
+  onDocumentCountChange,
+}) => {
   const [documents, setDocuments] = useState<CustomerLegalDocument[]>([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -53,7 +62,12 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({ 
           .eq('customer_key', customerKey)
           .order('created_at', { ascending: false });
         if (error) throw error;
-        if (active) setDocuments((data || []) as CustomerLegalDocument[]);
+        if (active) {
+          const loadedDocuments = (data || []) as CustomerLegalDocument[];
+          setDocuments(loadedDocuments);
+          if (customerId) onLegalityChange?.(customerId, loadedDocuments.length > 0);
+          if (customerId) onDocumentCountChange?.(customerId, loadedDocuments.length);
+        }
       } catch (error) {
         if (active) setErrorMessage(error instanceof Error ? error.message : 'Dokumen customer gagal dimuat.');
       } finally {
@@ -62,7 +76,7 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({ 
     })();
 
     return () => { active = false; };
-  }, [customerKey]);
+  }, [customerKey, customerId]);
 
   const handleUpload = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -123,7 +137,12 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({ 
         throw recordError;
       }
 
-      setDocuments((current) => [data as CustomerLegalDocument, ...current]);
+      setDocuments((current) => {
+        const next = [data as CustomerLegalDocument, ...current];
+        if (customerId) onLegalityChange?.(customerId, next.length > 0);
+        if (customerId) onDocumentCountChange?.(customerId, next.length);
+        return next;
+      });
       setFile(null);
       setOtherDocumentName('');
       form.reset();
@@ -151,6 +170,33 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({ 
     }
   };
 
+  const deleteDocument = async (item: CustomerLegalDocument) => {
+    if (!window.confirm(`Hapus dokumen "${item.document_name}"?`)) return;
+
+    setErrorMessage('');
+    try {
+      const { error: storageError } = await supabase.storage
+        .from('customer-documents')
+        .remove([item.file_path]);
+      if (storageError) throw storageError;
+
+      const { error: recordError } = await supabase
+        .from('customer_documents')
+        .delete()
+        .eq('id', item.id);
+      if (recordError) throw recordError;
+
+      setDocuments((current) => {
+        const next = current.filter((document) => document.id !== item.id);
+        if (customerId) onLegalityChange?.(customerId, next.length > 0);
+        if (customerId) onDocumentCountChange?.(customerId, next.length);
+        return next;
+      });
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? `Dokumen gagal dihapus: ${error.message}` : 'Dokumen gagal dihapus.');
+    }
+  };
+
   return (
     <div className="mt-3 grid gap-3 border-t border-slate-100 pt-3 lg:grid-cols-[minmax(0,1fr)_minmax(240px,0.8fr)]">
       <div className="space-y-2">
@@ -165,9 +211,14 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({ 
                 {' · '}{new Date(item.created_at).toLocaleDateString('id-ID')}
               </p>
             </div>
-            <button type="button" onClick={() => void openDocument(item.file_path)} className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-bold text-blue-700 hover:bg-blue-50">
-              <ExternalLink className="h-3 w-3" /> Buka
-            </button>
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => void openDocument(item.file_path)} className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-bold text-blue-700 hover:bg-blue-50">
+                <ExternalLink className="h-3 w-3" /> Buka
+              </button>
+              <button type="button" onClick={() => void deleteDocument(item)} className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-[10px] font-bold text-red-700 hover:bg-red-50">
+                <Trash2 className="h-3 w-3" /> Hapus
+              </button>
+            </div>
           </div>
         )) : (
           <p className="rounded-lg border border-dashed border-slate-200 p-3 text-center text-[10px] text-slate-500">

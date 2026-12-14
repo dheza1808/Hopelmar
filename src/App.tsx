@@ -3,7 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ProtectedRoute, defaultRoutes } from './components/ProtectedRoute';
 import { Login } from './pages/Login';
-import { WorkflowWorkspace } from './pages/WorkflowWorkspace';
+import { WorkflowWorkspace } from './pages/shared/WorkflowWorkspace';
 
 const RoleRedirect: React.FC = () => {
   const { user, role, loading } = useAuth();

@@ -1,18 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DashboardLayout } from '../components/layout/DashboardLayout';
-import { roleNavItems } from '../components/layout/Sidebar';
-import { useAuth } from '../context/AuthContext';
-import { CustomerAccount, Job, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, Quotation, QuotationRateSections } from '../types';
-import { ArrowUpRight, BriefcaseBusiness, CheckCircle2, Clock3, Download, ExternalLink, FileText, Pencil, Printer, Search, Trash2, Truck, Users } from 'lucide-react';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { printDocument, printJobOrder, printPnlReport, printQuotationDocument } from '../lib/printDocument';
-import { CustomerLegalDocuments } from '../components/shared/CustomerLegalDocuments';
-import { Modal } from '../components/shared/Modal';
-import { createDefaultQuotationRateSections, QuotationRateEditor } from '../components/shared/QuotationRateEditor';
-import type { WorkspaceNotification, WorkspaceSearchResult } from '../components/layout/Navbar';
+import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { roleNavItems } from '../../components/layout/Sidebar';
+import { useAuth } from '../../context/AuthContext';
+import { CustomerAccount, Job, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, Quotation, QuotationRateSections } from '../../types';
+import { ArrowUpRight, BriefcaseBusiness, Calendar, CheckCircle2, Clock3, Download, ExternalLink, FileText, Pencil, Printer, Search, Trash2, Truck, Users } from 'lucide-react';
+import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { printDocument, printJobOrder, printPnlReport, printQuotationDocument } from '../../lib/printDocument';
+import { CustomerLegalDocuments } from '../../components/shared/CustomerLegalDocuments';
+import { Modal } from '../../components/shared/Modal';
+import { createDefaultQuotationRateSections, QuotationRateEditor } from '../../components/shared/QuotationRateEditor';
+import { RolePageContent } from './RolePageContent';
+import type { RolePageViews } from './rolePageTypes';
+import type { WorkspaceNotification, WorkspaceSearchResult } from '../../components/layout/Navbar';
 
 const currency = (amount: number) => `Rp ${amount.toLocaleString('id-ID')}`;
 const JOB_HISTORY_PAGE_SIZE = 10;
+const getNextJobNumber = (jobs: Job[]) => {
+  const prefix = `HPL-${new Date().getFullYear()}-`;
+  const nextSequence = jobs.reduce((highest, job) => {
+    if (!job.jobNo.startsWith(prefix)) return highest;
+    const sequence = Number(job.jobNo.slice(prefix.length));
+    return Number.isInteger(sequence) ? Math.max(highest, sequence) : highest;
+  }, 0) + 1;
+  return `${prefix}${String(nextSequence).padStart(4, '0')}`;
+};
 
 const downloadCsv = (filename: string, headers: string[], rows: (string | number)[][]) => {
   const escapeCell = (value: string | number) => {
@@ -40,6 +51,38 @@ const isInvoiceOverdue = (dueDate: string, outstandingBalance: number) => {
   due.setHours(0, 0, 0, 0);
   return due < today;
 };
+
+const parseReportDate = (value?: string) => {
+  if (!value) return null;
+  const dateOnly = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (dateOnly) {
+    return new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
+  }
+  const dayFirst = value.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  if (dayFirst) {
+    return new Date(Number(dayFirst[3]), Number(dayFirst[2]) - 1, Number(dayFirst[1]));
+  }
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const reportPeriodForDate = (date: Date) => (
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+);
+
+const formatReportPeriod = (period: string) => {
+  const [year, month] = period.split('-').map(Number);
+  return new Date(year, month - 1, 1).toLocaleDateString('id-ID', {
+    month: 'long',
+    year: 'numeric',
+  });
+};
+
+const formatReportDate = (date: Date | null) => (
+  date
+    ? date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })
+    : 'Tanggal belum tersedia'
+);
 
 const roleTitles = {
   sales_marketing: 'Sales & Marketing',
@@ -115,6 +158,21 @@ const jobNextStep = (job: Job, outstandingBalance: number | undefined) => {
   }
 };
 
+const hasMeaningfulValue = (value: string) => {
+  const normalized = value.trim().toLowerCase();
+  return Boolean(normalized) && !['belum diisi', 'tbd', '-'].includes(normalized);
+};
+
+const isJobDone = (job: Job) => (
+  job.currentStatus === 'Completed' || ['ready_for_invoice', 'invoiced'].includes(job.workflowStage)
+);
+
+const isJobWaitingForFollowUp = (job: Job) => (
+  !isJobDone(job) && ['needs_extra_cost_decision', 'support_extra_cost'].includes(job.workflowStage)
+);
+
+const isJobInProgress = (job: Job) => !isJobDone(job) && !isJobWaitingForFollowUp(job);
+
 const Panel: React.FC<{ title: string; subtitle?: string; children: React.ReactNode }> = ({
   title,
   subtitle,
@@ -187,12 +245,24 @@ export const WorkflowWorkspace: React.FC = () => {
     updateDocumentStatus,
     updateInvoiceStatus,
   } = useAuth();
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState(() => {
+    if (!user?.id || !userRole) return 'dashboard';
+    try {
+      const savedTab = window.localStorage.getItem(`hopelmar.last-tab.${user.id}`);
+      return roleNavItems[userRole].find((item) => item.id === savedTab)?.id || 'dashboard';
+    } catch (error) {
+      console.error('Failed to restore the last workspace tab.', error);
+      return 'dashboard';
+    }
+  });
   const [actionError, setActionError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [formError, setFormError] = useState('');
   const [jobHistorySearch, setJobHistorySearch] = useState('');
   const [jobHistoryStage, setJobHistoryStage] = useState<JobWorkflowStage | 'all'>('all');
+  const [jobHistoryQuickFilter, setJobHistoryQuickFilter] = useState<'all' | 'in-progress' | 'follow-up' | 'done'>('all');
+  const [jobHistoryPreset, setJobHistoryPreset] = useState<'all' | 'active' | 'in-progress'>('all');
+  const [pendingQuotationFilter, setPendingQuotationFilter] = useState(false);
   const [jobHistoryPage, setJobHistoryPage] = useState(1);
   const [expandedCustomerDocuments, setExpandedCustomerDocuments] = useState<Set<string>>(new Set());
   const [globalSearch, setGlobalSearch] = useState('');
@@ -203,9 +273,61 @@ export const WorkflowWorkspace: React.FC = () => {
   const [salesFilterOpen, setSalesFilterOpen] = useState(false);
   const salesFilterRef = useRef<HTMLDivElement>(null);
   const [selectedJobDetail, setSelectedJobDetail] = useState<Job | null>(null);
+  const [quotationToIssue, setQuotationToIssue] = useState<Quotation | null>(null);
+  const [pendingJobNumber, setPendingJobNumber] = useState('');
+  const [eximPicForm, setEximPicForm] = useState('');
+  const [jobShipmentNoteForm, setJobShipmentNoteForm] = useState('');
+  const [negativeMarginApproved, setNegativeMarginApproved] = useState(false);
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerLegalFilter, setCustomerLegalFilter] = useState<'all' | 'verified' | 'unverified'>('all');
+  const [customerDocumentCounts, setCustomerDocumentCounts] = useState<Record<string, number>>({});
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'all' | 'unpaid' | 'overdue' | 'paid'>('all');
+  const [salesPnlPeriod, setSalesPnlPeriod] = useState('all');
+  const [salesPnlMarginFilter, setSalesPnlMarginFilter] = useState<'all' | 'profit' | 'loss'>('all');
+  const [salesPnlSearch, setSalesPnlSearch] = useState('');
+
+  useEffect(() => {
+    if (!user?.id) return;
+    try {
+      window.localStorage.setItem(`hopelmar.last-tab.${user.id}`, activeTab);
+    } catch (error) {
+      console.error('Failed to save the last workspace tab.', error);
+    }
+  }, [activeTab, user?.id]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || customers.length === 0) return;
+
+    let active = true;
+    void (async () => {
+      try {
+        const customerKeys = customers.map((customer) => customer.accountCode);
+        const { data, error } = await supabase
+          .from('customer_documents')
+          .select('customer_key')
+          .in('customer_key', customerKeys);
+        if (error) throw error;
+        if (!active) return;
+
+        const counts: Record<string, number> = {};
+        (data || []).forEach((item) => {
+          const customerKey = item.customer_key as string;
+          counts[customerKey] = (counts[customerKey] || 0) + 1;
+        });
+        setCustomerDocumentCounts(counts);
+        customers.forEach((customer) => {
+          updateCustomerLegalStatus(
+            customer.id,
+            (counts[customer.accountCode] || 0) > 0,
+          );
+        });
+      } catch (error) {
+        console.error('Failed to synchronize customer legality status.', error);
+      }
+    })();
+
+    return () => { active = false; };
+  }, []);
   const [executiveOverviewOpen, setExecutiveOverviewOpen] = useState(false);
   const [shipmentModalJobId, setShipmentModalJobId] = useState<string | null>(null);
   const [shipmentForm, setShipmentForm] = useState({
@@ -231,6 +353,7 @@ export const WorkflowWorkspace: React.FC = () => {
     creditTerms: '',
   });
   const [editingVendorId, setEditingVendorId] = useState<string | null>(null);
+  const [deletingVendorId, setDeletingVendorId] = useState<string | null>(null);
   const [vendorEditForm, setVendorEditForm] = useState({ name: '', type: '', contact: '' });
   const SALES_JOB_PAGE_SIZE = 10;
 
@@ -250,6 +373,35 @@ export const WorkflowWorkspace: React.FC = () => {
       trackingUrl: job.trackingUrl || '',
       shipmentNote: job.shipmentNote || '',
     });
+  };
+
+  const openJobIssueModal = (quotation: Quotation) => {
+    setActionError('');
+    setSuccessMessage('');
+    setQuotationToIssue(quotation);
+    setPendingJobNumber(getNextJobNumber(jobs));
+    setEximPicForm('');
+    setJobShipmentNoteForm('');
+    setNegativeMarginApproved(false);
+  };
+
+  const handleConfirmJobIssue = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!quotationToIssue) return;
+    const margin = quotationToIssue.totalSellingEst - quotationToIssue.totalCostEst;
+    if (margin < 0 && !negativeMarginApproved) {
+      setActionError('Persetujuan margin minus wajib dicentang sebelum Job Number diterbitkan.');
+      return;
+    }
+
+    if (runAction(() => createJobFromQuotation(quotationToIssue.id, {
+      jobNumber: pendingJobNumber,
+      eximPic: eximPicForm,
+      shipmentNote: jobShipmentNoteForm,
+    }))) {
+      setSuccessMessage(`Job ${pendingJobNumber} berhasil diterbitkan dan siap diproses Exim.`);
+      setQuotationToIssue(null);
+    }
   };
 
   const handleSaveShipmentInfo = (event: React.FormEvent) => {
@@ -742,6 +894,9 @@ export const WorkflowWorkspace: React.FC = () => {
   };
 
   const renderSales = () => {
+    const visibleQuotations = pendingQuotationFilter
+      ? quotations.filter((quotation) => ['customer_review', 'revision_requested', 'legality_check'].includes(quotation.workflowStage))
+      : quotations;
     const selectedQuotationCustomer = customers.find((customer) => customer.id === quotationForm.customerId);
     const quotationNoPreview = `QUO-HPL-${new Date().getFullYear()}-${String(quotations.length + 1).padStart(4, '0')}`;
     const issueDate = new Date().toLocaleDateString('id-ID');
@@ -864,9 +1019,19 @@ export const WorkflowWorkspace: React.FC = () => {
       </Panel>
 
       <Panel title="Quotations" subtitle="Catat persetujuan atau permintaan revisi dari customer.">
+        {pendingQuotationFilter && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <span>Filter: Pending / Menunggu tindak lanjut</span>
+            <button type="button" onClick={() => setPendingQuotationFilter(false)} className="font-bold underline">
+              Tampilkan semua
+            </button>
+          </div>
+        )}
         <div className="space-y-3">
-          {quotations.length === 0 && <EmptyState>Belum ada quotation.</EmptyState>}
-          {quotations.map((quotation) => (
+          {visibleQuotations.length === 0 && (
+            <EmptyState>{pendingQuotationFilter ? 'Tidak ada quotation yang menunggu tindak lanjut.' : 'Belum ada quotation.'}</EmptyState>
+          )}
+          {visibleQuotations.map((quotation) => (
             <article key={quotation.id} className="rounded-xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
@@ -935,7 +1100,51 @@ export const WorkflowWorkspace: React.FC = () => {
     const jobsNeedingExtraCost = jobs.filter((job) => job.workflowStage === 'support_extra_cost');
     return (
       <div className="space-y-5">
-        {(section === 'job-orders' || section === 'all') && <Panel title="Pemeriksaan dokumen job" subtitle="Sales Support dapat memeriksa dokumen unggahan Exim dan memberi tahu bila perlu diperbaiki.">
+        {(section === 'job-orders' || section === 'all') && <Panel title="Quotation final · Siap Terbit Job Number" subtitle="Periksa legalitas dan margin, lalu tinjau pratinjau nomor sebelum Job Order diterbitkan.">
+          <div className="space-y-3">
+            {readyQuotes.length === 0 && <EmptyState>Tidak ada quotation yang menunggu Sales Support.</EmptyState>}
+            {readyQuotes.map((quotation) => {
+              const customer = customers.find((item) => item.id === quotation.customerId);
+              const margin = quotation.totalSellingEst - quotation.totalCostEst;
+              const legalityReady = quotation.customerType !== 'incidental' || customer?.npwpVerified === true;
+              const canIssue = Boolean(customer) && legalityReady;
+              return (
+                <article key={quotation.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="min-w-[240px] flex-1">
+                    <p className="text-sm font-bold text-slate-900">{quotation.quotationNo} · {quotation.customerName}</p>
+                    <p className="mt-1 text-xs text-slate-600">{quotation.serviceType} · {quotation.origin} → {quotation.destination}</p>
+                    <p className="mt-1 text-xs text-slate-600">Biaya auto-fill: <strong>{currency(quotation.totalCostEst)}</strong> · Harga: <strong>{currency(quotation.totalSellingEst)}</strong></p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {customer?.npwpVerified ? (
+                        <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">Legalitas OK</span>
+                      ) : quotation.customerType === 'incidental' ? (
+                        <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800">Legalitas belum OK</span>
+                      ) : (
+                        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-bold text-slate-600">Legalitas tidak wajib untuk customer reguler</span>
+                      )}
+                      <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-600">
+                        Sales: {quotation.salesPic || 'Belum tercatat'}
+                      </span>
+                      <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${margin < 0 ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                        {margin < 0 ? `Margin Minus ${currency(margin)}` : `Estimasi Margin ${currency(margin)}`}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!canIssue}
+                    onClick={() => openJobIssueModal(quotation)}
+                    title={!canIssue ? 'Legalitas customer insidental harus OK sebelum Job Number diterbitkan.' : undefined}
+                    className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+                  >
+                    Pratinjau & Terbitkan Job Number
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        </Panel>}
+        {(section === 'job-orders' || section === 'all') && <Panel title="Pemeriksaan dokumen job" subtitle="Periksa dokumen yang diunggah Exim dan minta perbaikan bila diperlukan.">
           <div className="space-y-2">
             {documents.length === 0 && <EmptyState>Belum ada dokumen job untuk diperiksa.</EmptyState>}
             {documents.map((document) => (
@@ -966,21 +1175,6 @@ export const WorkflowWorkspace: React.FC = () => {
             ))}
           </div>
         </Panel>}
-        {(section === 'job-orders' || section === 'all') && <Panel title="Quotation final" subtitle="Terbitkan satu Job Number untuk quotation yang sudah disetujui dan lolos legalitas bila customer insidental.">
-          <div className="space-y-3">
-            {readyQuotes.length === 0 && <EmptyState>Tidak ada quotation yang menunggu Sales Support.</EmptyState>}
-            {readyQuotes.map((quotation) => (
-              <div key={quotation.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
-                <div>
-                  <p className="text-sm font-bold">{quotation.quotationNo} · {quotation.customerName}</p>
-                  <p className="mt-1 text-xs text-slate-500">{quotation.serviceType} · {quotation.origin} → {quotation.destination}</p>
-                  <p className="mt-1 text-xs">Biaya auto-fill: {currency(quotation.totalCostEst)} · Harga: {currency(quotation.totalSellingEst)}</p>
-                </div>
-                <button onClick={() => runAction(() => createJobFromQuotation(quotation.id))} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-bold text-white">Terbitkan Job Number</button>
-              </div>
-            ))}
-          </div>
-        </Panel>}
         {(section === 'extra-costs' || section === 'all') && <Panel title="Konfirmasi biaya di luar penawaran">
           <div className="space-y-3">
             {jobsAwaitingDecision.length === 0 && jobsNeedingExtraCost.length === 0 && <EmptyState>Tidak ada job yang menunggu keputusan biaya tambahan.</EmptyState>}
@@ -1000,6 +1194,31 @@ export const WorkflowWorkspace: React.FC = () => {
               </form>
             ))}
           </div>
+        </Panel>}
+        {(section === 'job-orders' || section === 'all') && <Panel title="Job Aktif / Baru Diterbitkan" subtitle="Job terbaru dari Quotation final, siap ditinjau atau dicetak untuk tim Exim.">
+          {jobs.filter((job) => job.quotationId && job.workflowStage !== 'legacy').length === 0 ? (
+            <EmptyState>Job yang diterbitkan dari Quotation akan muncul di sini.</EmptyState>
+          ) : (
+            <div className="space-y-2">
+              {jobs.filter((job) => job.quotationId && job.workflowStage !== 'legacy').slice(0, 5).map((job) => (
+                <div key={job.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs">
+                  <div className="min-w-[220px] flex-1">
+                    <p className="font-bold text-slate-900">{job.jobNo} · {job.customerName}</p>
+                    <p className="mt-1 text-slate-600">{job.serviceType} · {job.origin} → {job.destination}</p>
+                    <p className="mt-1 text-[10px] text-slate-500">PIC Exim: {job.assignedExim || 'Belum ditentukan'}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => runAction(() => printJobOrder(job))} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 font-bold text-slate-700 hover:bg-slate-50">
+                      <Printer className="h-3.5 w-3.5" /> Cetak Job Order
+                    </button>
+                    <button type="button" onClick={() => setSelectedJobDetail(job)} className="rounded-lg bg-blue-700 px-3 py-2 font-bold text-white hover:bg-blue-800">
+                      Lihat Detail
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </Panel>}
       </div>
     );
@@ -1127,16 +1346,49 @@ export const WorkflowWorkspace: React.FC = () => {
           <section className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-4" aria-label="Sales performance indicators">
             {metricCards.map((metric) => {
               const Icon = metric.icon;
+              const openMetric = () => {
+                if (metric.label === 'Active Jobs') {
+                  setJobHistoryQuickFilter('all');
+                  setJobHistoryPreset('active');
+                  setJobHistoryStage('all');
+                  setJobHistorySearch('');
+                  setJobHistoryPage(1);
+                  setActiveTab('job-history');
+                } else if (metric.label === 'Pending Quotations') {
+                  setPendingQuotationFilter(true);
+                  setActiveTab('quotations');
+                } else if (metric.label === 'Total Customers') {
+                  setActiveTab('customers');
+                } else {
+                  setJobHistoryQuickFilter('all');
+                  setJobHistoryPreset('in-progress');
+                  setJobHistoryStage('all');
+                  setJobHistorySearch('');
+                  setJobHistoryPage(1);
+                  setActiveTab('job-history');
+                }
+              };
               return (
-                <article key={metric.label} className="group rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md">
+                <button
+                  key={metric.label}
+                  type="button"
+                  onClick={openMetric}
+                  aria-label={`${metric.label}: ${metric.value}. Buka daftar terkait`}
+                  className="group cursor-pointer rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-red-200 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                >
                   <div className="flex items-start justify-between gap-3">
                     <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">{metric.label}</p>
                     <span className={`rounded-xl p-2 transition-transform group-hover:scale-105 ${metric.tone}`}><Icon className="h-4 w-4" /></span>
                   </div>
                   <p className="mt-2 text-3xl font-black tracking-tight text-slate-900">{metric.value}</p>
                   <p className="mt-1 text-xs text-slate-500">{metric.caption}</p>
-                  <p className="mt-4 border-t border-slate-100 pt-3 text-[11px] font-semibold text-slate-600">{metric.detail}</p>
-                </article>
+                  <span className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-[11px] font-semibold text-slate-600">
+                    <span>{metric.detail}</span>
+                    <span className="inline-flex items-center gap-1 text-red-700">
+                      Lihat daftar <ArrowUpRight className="h-3.5 w-3.5 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+                    </span>
+                  </span>
+                </button>
               );
             })}
           </section>
@@ -1527,15 +1779,6 @@ export const WorkflowWorkspace: React.FC = () => {
               <span className={`h-fit rounded-full px-2.5 py-1 font-bold ${customer.npwpVerified ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
                 {customer.npwpVerified ? 'Legalitas OK' : 'Legalitas belum OK'}
               </span>
-              {customer.npwpVerified ? (
-                <button onClick={() => runAction(() => updateCustomerLegalStatus(customer.id, false))} className="rounded-lg border border-amber-200 px-3 py-2 font-bold text-amber-800 hover:bg-amber-50">
-                  Tandai belum OK
-                </button>
-              ) : (
-                <button onClick={() => runAction(() => updateCustomerLegalStatus(customer.id, true))} className="rounded-lg bg-emerald-700 px-3 py-2 font-bold text-white hover:bg-emerald-800">
-                  Tandai legalitas OK
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1567,7 +1810,7 @@ export const WorkflowWorkspace: React.FC = () => {
                 })}
                 className="rounded-lg border border-blue-200 px-3 py-2 font-bold text-blue-700 hover:bg-blue-50"
               >
-                {expandedCustomerDocuments.has(customer.id) ? 'Tutup dokumen' : 'Dokumen legalitas'}
+                {expandedCustomerDocuments.has(customer.id) ? `Tutup · Dokumen (${customerDocumentCounts[customer.accountCode] || 0})` : `Dokumen (${customerDocumentCounts[customer.accountCode] || 0})`}
               </button>
               {editingCustomerId === customer.id && (
                 <form
@@ -1593,7 +1836,25 @@ export const WorkflowWorkspace: React.FC = () => {
               )}
               {expandedCustomerDocuments.has(customer.id) && (
                 <div className="w-full">
-                  <CustomerLegalDocuments customerKey={customer.accountCode} user={user} />
+                  <CustomerLegalDocuments
+                    customerKey={customer.accountCode}
+                    user={user}
+                    customerId={customer.id}
+                    onLegalityChange={(customerId, isOk) => {
+                      if (runAction(() => updateCustomerLegalStatus(customerId, isOk))) {
+                        setSuccessMessage(isOk ? 'Legalitas customer otomatis diperbarui menjadi Legalitas OK.' : 'Dokumen kosong. Legalitas customer otomatis diperbarui menjadi Belum OK.');
+                      }
+                    }}
+                    onDocumentCountChange={(customerId, count) => {
+                      const targetCustomer = customers.find((item) => item.id === customerId);
+                      if (targetCustomer) {
+                        setCustomerDocumentCounts((current) => ({
+                          ...current,
+                          [targetCustomer.accountCode]: count,
+                        }));
+                      }
+                    }}
+                  />
                 </div>
               )}
             </div>
@@ -1635,7 +1896,7 @@ export const WorkflowWorkspace: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => runAction(() => deleteVendor(vendor.id))}
+                    onClick={() => setDeletingVendorId(vendor.id)}
                     className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 font-bold text-red-700 hover:bg-red-50"
                   >
                     <Trash2 className="h-3 w-3" /> Hapus
@@ -2019,6 +2280,271 @@ export const WorkflowWorkspace: React.FC = () => {
     </Panel>
   );
 
+  const renderSalesPnlReport = () => {
+    const reportJobs = jobs.filter((job) => job.workflowStage !== 'legacy');
+    const currentPeriod = reportPeriodForDate(new Date());
+    const reportPeriods = Array.from(new Set([
+      currentPeriod,
+      ...reportJobs
+        .map((job) => parseReportDate(job.date))
+        .filter((date): date is Date => date !== null)
+        .map(reportPeriodForDate),
+    ])).sort((a, b) => b.localeCompare(a));
+    const periodJobs = reportJobs.filter((job) => {
+      if (salesPnlPeriod === 'all') return true;
+      const date = parseReportDate(job.date);
+      return date !== null && reportPeriodForDate(date) === salesPnlPeriod;
+    });
+    const reportRows = periodJobs.map((job) => {
+      const jobBills = vendorBills.filter((bill) => bill.jobNumber === job.jobNo);
+      const actualCost = jobBills.length > 0;
+      const cost = actualCost
+        ? jobBills.reduce((sum, bill) => sum + bill.amount, 0)
+        : job.costingTotal;
+      const debitNoteRevenue = debitNotes
+        .filter((note) => note.jobNumber === job.jobNo)
+        .reduce((sum, note) => sum + note.amount, 0);
+      const revenue = job.sellingPrice + job.additionalCost + debitNoteRevenue;
+      const margin = revenue - cost;
+      const invoice = invoices.find((item) => item.jobId === job.id);
+
+      return {
+        job,
+        date: parseReportDate(job.date),
+        revenue,
+        cost,
+        margin,
+        marginPercent: revenue === 0 ? 0 : (margin / revenue) * 100,
+        costStatus: actualCost
+          ? jobBills.every((bill) => bill.reconciled) ? 'Final / Aktual' : 'Aktual'
+          : 'Estimasi',
+        invoiceStatus: invoice
+          ? invoice.status === 'paid' || invoice.outstandingBalance <= 0 ? 'Paid' : 'Unpaid'
+          : 'Belum diterbitkan',
+      };
+    });
+    const searchTerm = salesPnlSearch.trim().toLowerCase();
+    const filteredRows = reportRows.filter((row) => {
+      const matchesMargin = salesPnlMarginFilter === 'all'
+        || (salesPnlMarginFilter === 'profit' && row.margin > 0)
+        || (salesPnlMarginFilter === 'loss' && row.margin < 0);
+      const matchesSearch = !searchTerm || [
+        row.job.jobNo,
+        row.job.customerName,
+        row.job.serviceType || row.job.mode,
+        row.job.origin,
+        row.job.destination,
+      ].some((value) => String(value ?? '').toLowerCase().includes(searchTerm));
+      return matchesMargin && matchesSearch;
+    });
+    const totalRevenue = filteredRows.reduce((sum, row) => sum + row.revenue, 0);
+    const totalCost = filteredRows.reduce((sum, row) => sum + row.cost, 0);
+    const totalMargin = totalRevenue - totalCost;
+    const marginPercent = totalRevenue === 0 ? 0 : (totalMargin / totalRevenue) * 100;
+    const completedJobCount = filteredRows.filter((row) => isJobDone(row.job)).length;
+    const periodLabel = salesPnlPeriod === 'all' ? 'Semua Periode' : formatReportPeriod(salesPnlPeriod);
+    const formatPercent = (value: number) => `${value.toLocaleString('id-ID', {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    })}%`;
+    const exportRows = filteredRows.map((row) => {
+      const hasOrigin = hasMeaningfulValue(row.job.origin);
+      const hasDestination = hasMeaningfulValue(row.job.destination);
+      const route = hasOrigin || hasDestination
+        ? `${hasOrigin ? row.job.origin : 'Belum diisi'} → ${hasDestination ? row.job.destination : 'Belum diisi'}`
+        : 'Rute belum ditentukan';
+      return [
+        row.job.jobNo,
+        formatReportDate(row.date),
+        row.job.customerName,
+        `${row.job.serviceType || row.job.mode} · ${route}`,
+        row.revenue,
+        row.cost,
+        row.costStatus,
+        row.margin,
+        formatPercent(row.marginPercent),
+        row.invoiceStatus,
+      ];
+    });
+
+    return (
+      <div className="space-y-5">
+        <Panel title="Filter Periode & Pencarian" subtitle="Pilih periode dan kondisi margin untuk meninjau performa per Job Order.">
+          <div className="grid gap-3 lg:grid-cols-[minmax(180px,0.8fr)_minmax(200px,0.8fr)_minmax(240px,1.4fr)_auto] lg:items-end">
+            <label className="text-xs font-semibold text-slate-700">
+              Bulan & tahun
+              <span className="relative mt-1 block">
+                <Calendar className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <select
+                  value={salesPnlPeriod}
+                  onChange={(event) => setSalesPnlPeriod(event.target.value)}
+                  className="w-full appearance-none rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs font-medium text-slate-700"
+                >
+                  <option value="all">Semua Periode</option>
+                  {reportPeriods.map((period) => <option key={period} value={period}>{formatReportPeriod(period)}</option>)}
+                </select>
+              </span>
+            </label>
+            <label className="text-xs font-semibold text-slate-700">
+              Status margin
+              <select
+                value={salesPnlMarginFilter}
+                onChange={(event) => setSalesPnlMarginFilter(event.target.value as 'all' | 'profit' | 'loss')}
+                className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+              >
+                <option value="all">Semua Job</option>
+                <option value="profit">Profit (+)</option>
+                <option value="loss">Rugi / Minus (-)</option>
+              </select>
+            </label>
+            <label className="text-xs font-semibold text-slate-700">
+              Cari Job / Customer
+              <span className="relative mt-1 block">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={salesPnlSearch}
+                  onChange={(event) => setSalesPnlSearch(event.target.value)}
+                  placeholder="Job number, customer, layanan, atau rute"
+                  className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-xs font-medium text-slate-700"
+                />
+              </span>
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={filteredRows.length === 0}
+                onClick={() => downloadCsv(
+                  `laporan-margin-pnl-${salesPnlPeriod}.csv`,
+                  ['Job Number', 'Tanggal', 'Customer', 'Layanan / Rute', 'Revenue (Rp)', 'Cost (Rp)', 'Status Cost', 'Margin (Rp)', 'Margin (%)', 'Status Invoice'],
+                  exportRows,
+                )}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" /> Export CSV
+              </button>
+              <button
+                type="button"
+                disabled={filteredRows.length === 0}
+                onClick={() => printDocument(
+                  'Laporan Margin & PNL',
+                  periodLabel,
+                  [
+                    { label: 'Total Job Selesai', value: `${completedJobCount} Job` },
+                    { label: 'Total Revenue', value: currency(totalRevenue) },
+                    { label: 'Total Cost', value: currency(totalCost) },
+                    { label: 'Gross Margin', value: `${currency(totalMargin)} (${formatPercent(marginPercent)})` },
+                  ],
+                  {
+                    headers: ['Job Number', 'Tanggal', 'Customer', 'Layanan / Rute', 'Revenue', 'Cost', 'Status Cost', 'Margin', 'Margin %', 'Invoice'],
+                    rows: exportRows.map((row) => row.map(String)),
+                  },
+                )}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Printer className="h-3.5 w-3.5" /> Cetak Laporan
+              </button>
+            </div>
+          </div>
+        </Panel>
+
+        <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Ringkasan margin periode terpilih">
+          <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Total Job Selesai</p>
+            <p className="mt-2 text-2xl font-black text-slate-900">{completedJobCount} <span className="text-sm font-bold">Job</span></p>
+            <p className="mt-1 text-[11px] text-slate-500">{periodLabel}</p>
+          </article>
+          <article className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 shadow-sm">
+            <p className="text-[10px] font-bold uppercase tracking-wide text-blue-700">Total Revenue (Penjualan)</p>
+            <p className="mt-2 break-words text-xl font-black leading-snug tabular-nums text-blue-900">{currency(totalRevenue)}</p>
+            <p className="mt-1 text-[11px] text-blue-700">Akumulasi dari Job yang ditampilkan</p>
+          </article>
+          <article className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 shadow-sm">
+            <p className="text-[10px] font-bold uppercase tracking-wide text-amber-800">Total Cost (Modal / Operasional)</p>
+            <p className="mt-2 break-words text-xl font-black leading-snug tabular-nums text-amber-900">{currency(totalCost)}</p>
+            <p className="mt-1 text-[11px] text-amber-800">Aktual vendor atau estimasi job</p>
+          </article>
+          <article className={`rounded-xl border p-4 shadow-sm ${totalMargin < 0 ? 'border-red-200 bg-red-50/60' : 'border-emerald-200 bg-emerald-50/60'}`}>
+            <p className={`text-[10px] font-bold uppercase tracking-wide ${totalMargin < 0 ? 'text-red-700' : 'text-emerald-700'}`}>Total Gross Margin</p>
+            <p className={`mt-2 break-words text-xl font-black leading-snug tabular-nums ${totalMargin < 0 ? 'text-red-900' : 'text-emerald-900'}`}>{currency(totalMargin)}</p>
+            <p className={`mt-1 text-[11px] font-bold ${totalMargin < 0 ? 'text-red-700' : 'text-emerald-700'}`}>Margin {formatPercent(marginPercent)}</p>
+          </article>
+        </section>
+
+        <Panel title="Rincian Margin per Job" subtitle={`${filteredRows.length} Job · Periode ${periodLabel}`}>
+          {filteredRows.length === 0 ? (
+            <EmptyState>Tidak ada Job Order yang cocok dengan periode, status margin, atau pencarian.</EmptyState>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[1100px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                    <th className="px-3 py-3 font-bold">Job Number & Tanggal</th>
+                    <th className="px-3 py-3 font-bold">Customer & Rute</th>
+                    <th className="px-3 py-3 text-right font-bold">Revenue (Jual)</th>
+                    <th className="px-3 py-3 text-right font-bold">Cost (Beli)</th>
+                    <th className="px-3 py-3 text-right font-bold">Margin (Rp & %)</th>
+                    <th className="px-3 py-3 font-bold">Status Invoice</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredRows.map((row) => {
+                    const hasOrigin = hasMeaningfulValue(row.job.origin);
+                    const hasDestination = hasMeaningfulValue(row.job.destination);
+                    const route = hasOrigin || hasDestination
+                      ? `${hasOrigin ? row.job.origin : 'Belum diisi'} → ${hasDestination ? row.job.destination : 'Belum diisi'}`
+                      : 'Rute belum ditentukan';
+                    const marginTone = row.margin < 0
+                      ? 'text-red-700'
+                      : row.margin > 0
+                        ? 'text-emerald-700'
+                        : 'text-slate-600';
+                    return (
+                      <tr key={row.job.id} className="align-top transition-colors hover:bg-slate-50/70">
+                        <td className="px-3 py-3">
+                          <p className="font-bold text-slate-900">{row.job.jobNo}</p>
+                          <p className="mt-1 text-[10px] text-slate-500">{formatReportDate(row.date)}</p>
+                        </td>
+                        <td className="px-3 py-3">
+                          <p className="font-semibold text-slate-800">{row.job.customerName}</p>
+                          <p className="mt-1 capitalize text-[11px] text-slate-600">{row.job.serviceType || row.job.mode}</p>
+                          <p className="mt-1 text-[10px] text-slate-500">{route}</p>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-right font-semibold tabular-nums text-slate-800">{currency(row.revenue)}</td>
+                        <td className="whitespace-nowrap px-3 py-3 text-right">
+                          <p className="font-semibold tabular-nums text-slate-800">{currency(row.cost)}</p>
+                          <span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                            row.costStatus === 'Final / Aktual'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : row.costStatus === 'Aktual'
+                                ? 'bg-blue-50 text-blue-700'
+                                : 'bg-amber-50 text-amber-800'
+                          }`}>{row.costStatus}</span>
+                        </td>
+                        <td className={`whitespace-nowrap px-3 py-3 text-right ${marginTone}`}>
+                          <p className="font-bold tabular-nums">{currency(row.margin)}</p>
+                          <p className="mt-1 text-[10px] font-semibold">{formatPercent(row.marginPercent)}</p>
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className={`inline-flex rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                            row.invoiceStatus === 'Paid'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : row.invoiceStatus === 'Unpaid'
+                                ? 'bg-amber-50 text-amber-800'
+                                : 'bg-slate-100 text-slate-600'
+                          }`}>{row.invoiceStatus}</span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      </div>
+    );
+  };
+
   const renderReports = () => {
     const workflowJobs = jobs.filter((job) => job.workflowStage !== 'legacy');
     return (
@@ -2115,7 +2641,14 @@ export const WorkflowWorkspace: React.FC = () => {
         job.blNumber || '',
       ].some((value) => String(value ?? '').toLowerCase().includes(searchTerm));
       const matchesStage = jobHistoryStage === 'all' || job.workflowStage === jobHistoryStage;
-      return matchesSearch && matchesStage;
+      const matchesQuickFilter = jobHistoryQuickFilter === 'all'
+        || (jobHistoryQuickFilter === 'done' && isJobDone(job))
+        || (jobHistoryQuickFilter === 'in-progress' && isJobInProgress(job))
+        || (jobHistoryQuickFilter === 'follow-up' && isJobWaitingForFollowUp(job));
+      const matchesPreset = jobHistoryPreset === 'all'
+        || (jobHistoryPreset === 'active' && job.currentStatus !== 'Completed' && job.workflowStage !== 'invoiced')
+        || (jobHistoryPreset === 'in-progress' && job.workflowStage === 'exim_work');
+      return matchesSearch && matchesStage && matchesQuickFilter && matchesPreset;
     });
     const historyPageCount = Math.max(1, Math.ceil(historyJobs.length / JOB_HISTORY_PAGE_SIZE));
     const currentHistoryPage = Math.min(jobHistoryPage, historyPageCount);
@@ -2123,35 +2656,51 @@ export const WorkflowWorkspace: React.FC = () => {
       (currentHistoryPage - 1) * JOB_HISTORY_PAGE_SIZE,
       currentHistoryPage * JOB_HISTORY_PAGE_SIZE,
     );
-    const activeCount = jobs.filter((job) => !['legacy', 'invoiced'].includes(job.workflowStage)).length;
-    const completedCount = jobs.filter((job) => ['ready_for_invoice', 'invoiced'].includes(job.workflowStage)).length;
-    const waitingCount = jobs.filter((job) => ['needs_extra_cost_decision', 'support_extra_cost', 'ready_for_invoice'].includes(job.workflowStage)).length;
+    const doneCount = jobs.filter(isJobDone).length;
+    const inProgressCount = jobs.filter(isJobInProgress).length;
+    const waitingCount = jobs.filter(isJobWaitingForFollowUp).length;
+    const summaryCards = [
+      { filter: 'all' as const, label: 'Total Job Order', value: jobs.length },
+      { filter: 'in-progress' as const, label: 'Dalam proses', value: inProgressCount },
+      { filter: 'follow-up' as const, label: 'Menunggu tindak lanjut', value: waitingCount },
+      { filter: 'done' as const, label: 'Selesai', value: doneCount },
+    ];
 
     return (
       <div className="space-y-5">
         <section>
-          <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-400">Freight forwarding workflow</p>
-          <h2 className="mt-1 text-2xl font-black tracking-tight text-slate-900">Job Order History</h2>
+          <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-400">Alur kerja pengiriman</p>
+          <h2 className="mt-1 text-2xl font-black tracking-tight text-slate-900">Riwayat Job Order</h2>
           <p className="mt-1 max-w-3xl text-sm text-slate-500">
-            Shared job history for Sales, Sales Support, Exim, Admin Invoice, and Accounting.
-            Every role sees the same status, and next steps follow the job workflow.
+            Riwayat job bersama untuk Sales, Sales Support, Exim, Admin Invoice, dan Accounting.
+            Semua peran melihat status yang sama sesuai alur kerja job.
           </p>
         </section>
 
-        <section className="grid gap-3 sm:grid-cols-3">
-          {[
-            { label: 'Total Job Order', value: jobs.length },
-            { label: 'Dalam proses', value: activeCount },
-            { label: 'Menunggu tindak lanjut', value: waitingCount },
-          ].map((item) => (
-            <article key={item.label} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Ringkasan dan filter Job Order">
+          {summaryCards.map((item) => (
+            <button
+              key={item.filter}
+              type="button"
+              aria-pressed={jobHistoryQuickFilter === item.filter}
+              onClick={() => {
+                setJobHistoryQuickFilter(item.filter);
+                setJobHistoryPreset('all');
+                setJobHistoryStage('all');
+                setJobHistorySearch('');
+                setJobHistoryPage(1);
+              }}
+              className={`cursor-pointer rounded-xl border p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-red-200 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
+                jobHistoryQuickFilter === item.filter ? 'border-red-300 bg-red-50/50' : 'border-slate-200 bg-white'
+              }`}
+            >
               <p className="text-xs font-medium text-slate-500">{item.label}</p>
               <p className="mt-2 text-2xl font-black text-slate-900">{item.value}</p>
-            </article>
+            </button>
           ))}
         </section>
 
-        <Panel title="Semua Job Order" subtitle={`${completedCount} job sudah selesai Exim atau sudah masuk tahap invoice.`}>
+        <Panel title="Daftar Job Order" subtitle={`${doneCount} job selesai; kategori lainnya membagi seluruh ${jobs.length} job tanpa tumpang tindih.`}>
           <div className="mb-4 flex flex-col gap-2 sm:flex-row">
             <label className="relative flex-1">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -2171,6 +2720,8 @@ export const WorkflowWorkspace: React.FC = () => {
               value={jobHistoryStage}
               onChange={(event) => {
                 setJobHistoryStage(event.target.value as JobWorkflowStage | 'all');
+                setJobHistoryQuickFilter('all');
+                setJobHistoryPreset('all');
                 setJobHistoryPage(1);
               }}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -2180,6 +2731,18 @@ export const WorkflowWorkspace: React.FC = () => {
                 <option key={stage} value={stage}>{jobStageLabels[stage]}</option>
               ))}
             </select>
+            {jobHistoryPreset !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setJobHistoryPreset('all');
+                  setJobHistoryPage(1);
+                }}
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
+              >
+                Filter: {jobHistoryPreset === 'active' ? 'Job aktif' : 'Sedang dikerjakan Exim'} · Hapus
+              </button>
+            )}
             {historyJobs.length > 0 && (
               <button
                 type="button"
@@ -2227,6 +2790,15 @@ export const WorkflowWorkspace: React.FC = () => {
                 <tbody>
                   {visibleHistoryJobs.map((job) => {
                     const invoice = invoices.find((item) => item.jobId === job.id);
+                    const hasOrigin = hasMeaningfulValue(job.origin);
+                    const hasDestination = hasMeaningfulValue(job.destination);
+                    const serviceLabel = job.serviceType || job.mode;
+                    const canPrintJobOrder = Boolean(
+                      hasMeaningfulValue(job.customerName)
+                      && hasMeaningfulValue(serviceLabel)
+                      && hasOrigin
+                      && hasDestination,
+                    );
                     const owner = job.workflowStage === 'legacy' ? job.assignedPic || 'Belum ditentukan'
                       : ['exim_work', 'needs_extra_cost_decision', 'support_extra_cost'].includes(job.workflowStage) ? 'Exim / Sales Support'
                         : job.workflowStage === 'ready_for_invoice' ? 'Admin Invoice'
@@ -2245,8 +2817,11 @@ export const WorkflowWorkspace: React.FC = () => {
                               Lihat detail
                             </button>
                             <button
+                              type="button"
+                              disabled={!canPrintJobOrder}
+                              title={canPrintJobOrder ? undefined : 'Isi customer, layanan, asal, dan tujuan terlebih dahulu.'}
                               onClick={() => runAction(() => printJobOrder(job))}
-                              className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-700 hover:text-blue-900"
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-700 hover:text-blue-900 disabled:cursor-not-allowed disabled:text-slate-400 disabled:opacity-50 disabled:hover:text-slate-400"
                             >
                               <Printer className="h-3 w-3" /> Cetak Job Order
                             </button>
@@ -2257,8 +2832,12 @@ export const WorkflowWorkspace: React.FC = () => {
                           {job.blNumber && <p className="mt-1 text-[10px] text-slate-500">BL/AWB: {job.blNumber}</p>}
                         </td>
                         <td className="py-3 pr-4">
-                          <p className="font-medium text-slate-700">{job.serviceType}</p>
-                          <p className="mt-1 text-[10px] text-slate-500">{job.origin} → {job.destination}</p>
+                          <p className="font-medium text-slate-700 capitalize">{serviceLabel}</p>
+                          <p className={`mt-1 text-[10px] ${!hasOrigin && !hasDestination ? 'text-slate-400' : 'text-slate-500'}`}>
+                            {!hasOrigin && !hasDestination
+                              ? 'Rute belum ditentukan'
+                              : `${hasOrigin ? job.origin : 'Belum diisi'} → ${hasDestination ? job.destination : 'Belum diisi'}`}
+                          </p>
                         </td>
                         <td className="py-3 pr-4">
                           {(() => {
@@ -2327,42 +2906,33 @@ export const WorkflowWorkspace: React.FC = () => {
     );
   };
 
-  const pageContent = (() => {
-    if (activeTab === 'job-history') return renderJobOrderHistory();
-    switch (role) {
-      case 'sales_marketing':
-        if (activeTab === 'customers') return renderCustomers();
-        if (activeTab === 'quotations') return renderSales();
-        if (activeTab === 'pnl-report') return renderReports();
-        return renderDashboard();
-      case 'sales_support':
-        if (activeTab === 'customers') return renderCustomers();
-        if (activeTab === 'job-orders') return renderSupport('job-orders');
-        if (activeTab === 'extra-costs') return renderSupport('extra-costs');
-        if (activeTab === 'vendors') return renderVendors();
-        return renderDashboard();
-      case 'exim':
-        if (activeTab === 'field-tasks') return renderFieldTasks();
-        if (activeTab === 'customs-documents') return <div className="space-y-5">{renderCustomsDocuments()}{renderExim()}</div>;
-        return <div className="space-y-5">{renderDashboard()}{renderExim()}</div>;
-      case 'admin_invoice':
-        if (activeTab === 'payments') return renderPayments();
-        if (activeTab === 'petty-cash') return renderPettyCash();
-        return renderAdmin();
-      case 'accounting':
-        if (activeTab === 'billing') return renderAccountingInvoices();
-        if (activeTab === 'pnl-data') return <div className="space-y-5">{renderReports()}{renderReconciliation()}</div>;
-        if (activeTab === 'margin-report') return renderReports();
-        return <div className="space-y-5">{renderDashboard()}{renderReconciliation()}</div>;
-    }
-  })();
+  const pageViews: RolePageViews = {
+    dashboard: renderDashboard,
+    jobHistory: renderJobOrderHistory,
+    customers: renderCustomers,
+    quotations: renderSales,
+    salesPnlReport: renderSalesPnlReport,
+    reports: renderReports,
+    supportJobOrders: () => renderSupport('job-orders'),
+    supportExtraCosts: () => renderSupport('extra-costs'),
+    vendors: renderVendors,
+    fieldTasks: renderFieldTasks,
+    customsDocuments: renderCustomsDocuments,
+    exim: renderExim,
+    payments: renderPayments,
+    pettyCash: renderPettyCash,
+    invoicing: renderAdmin,
+    accountingInvoices: renderAccountingInvoices,
+    reconciliation: renderReconciliation,
+  };
+  const pageContent = <RolePageContent role={role} activeTab={activeTab} views={pageViews} />;
 
   return (
     <DashboardLayout
       activeTab={activeTab}
       setActiveTab={setActiveTab}
       breadcrumb={['PT Hopelmar MIS', activeLabel]}
-      onNewQuotation={role === 'sales_marketing' ? () => setActiveTab('quotations') : undefined}
+      onNewQuotation={role === 'sales_marketing' && activeTab !== 'dashboard' ? () => setActiveTab('quotations') : undefined}
       onNavigateHome={() => setActiveTab('dashboard')}
       notifications={workspaceNotifications}
       onSelectNotification={(notification) => setActiveTab(notification.tab)}
@@ -2377,13 +2947,15 @@ export const WorkflowWorkspace: React.FC = () => {
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-red-600">{roleTitle}</p>
             <h1 className="mt-0.5 text-xl font-black tracking-tight text-slate-900">{activeLabel}</h1>
           </div>
-          <button
-            type="button"
-            onClick={() => setExecutiveOverviewOpen(true)}
-            className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-[11px] font-bold text-slate-700 shadow-sm transition hover:bg-slate-50"
-          >
-            Ringkasan Eksekutif
-          </button>
+          {activeTab === 'dashboard' && (
+            <button
+              type="button"
+              onClick={() => setExecutiveOverviewOpen(true)}
+              className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-[11px] font-bold text-slate-700 shadow-sm transition hover:bg-slate-50"
+            >
+              Ringkasan Eksekutif
+            </button>
+          )}
         </div>
       )}
       {authError && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{authError}</p>}
@@ -2391,6 +2963,48 @@ export const WorkflowWorkspace: React.FC = () => {
       {successMessage && !selectedJobDetail && <p role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">{successMessage}</p>}
       {!user && <p role="alert" className="mb-4 text-xs text-red-700">Sesi pengguna tidak tersedia.</p>}
       {pageContent}
+
+      <Modal
+        isOpen={Boolean(deletingVendorId)}
+        onClose={() => setDeletingVendorId(null)}
+        title="Konfirmasi Hapus"
+        maxWidth="sm"
+        animated
+      >
+        {vendors.filter((vendor) => vendor.id === deletingVendorId).map((vendor) => (
+          <div key={vendor.id} className="space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="font-bold text-slate-900">Hapus data vendor/agent?</p>
+                <p className="mt-1 text-sm leading-relaxed text-slate-600">
+                  Data <strong className="text-slate-800">{vendor.name}</strong> akan dihapus. Tindakan ini tidak dapat dibatalkan.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeletingVendorId(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (runAction(() => deleteVendor(vendor.id))) setDeletingVendorId(null);
+                }}
+                className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-700"
+              >
+                <Trash2 className="h-4 w-4" /> Hapus
+              </button>
+            </div>
+          </div>
+        ))}
+      </Modal>
 
       <Modal
         isOpen={Boolean(selectedJobDetail)}
@@ -2719,6 +3333,135 @@ export const WorkflowWorkspace: React.FC = () => {
       </Modal>
 
       <Modal
+        isOpen={Boolean(quotationToIssue)}
+        onClose={() => {
+          setQuotationToIssue(null);
+          setActionError('');
+        }}
+        title="Pratinjau & Konfirmasi Job Order"
+        maxWidth="lg"
+      >
+        {quotationToIssue && (() => {
+          const customer = customers.find((item) => item.id === quotationToIssue.customerId);
+          const margin = quotationToIssue.totalSellingEst - quotationToIssue.totalCostEst;
+          const legalityReady = quotationToIssue.customerType !== 'incidental' || customer?.npwpVerified === true;
+          const canIssue = Boolean(customer) && legalityReady && (margin >= 0 || negativeMarginApproved);
+          const hasOrigin = hasMeaningfulValue(quotationToIssue.origin);
+          const hasDestination = hasMeaningfulValue(quotationToIssue.destination);
+          const route = hasOrigin || hasDestination
+            ? `${hasOrigin ? quotationToIssue.origin : 'Belum diisi'} → ${hasDestination ? quotationToIssue.destination : 'Belum diisi'}`
+            : 'Rute belum ditentukan';
+
+          return (
+            <form onSubmit={handleConfirmJobIssue} className="space-y-4 text-xs">
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-blue-700">Nomor Job yang akan diterbitkan</p>
+                <p className="mt-1 font-mono text-2xl font-black text-blue-950">{pendingJobNumber}</p>
+                <p className="mt-1 text-[10px] text-blue-800">Nomor ini akan digunakan pada Job Order perusahaan.</p>
+              </div>
+
+              <div className="grid gap-3 rounded-xl border border-slate-200 p-4 sm:grid-cols-2">
+                <div>
+                  <p className="text-[10px] font-bold uppercase text-slate-500">Quotation & Customer</p>
+                  <p className="mt-1 font-bold text-slate-900">{quotationToIssue.quotationNo} · {quotationToIssue.customerName}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold uppercase text-slate-500">Sales PIC</p>
+                  <p className="mt-1 font-semibold text-slate-800">{quotationToIssue.salesPic || 'Belum tercatat'}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold uppercase text-slate-500">Layanan & Rute</p>
+                  <p className="mt-1 font-semibold text-slate-800">{quotationToIssue.serviceType}</p>
+                  <p className="mt-0.5 text-slate-600">{route}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold uppercase text-slate-500">Estimasi Awal</p>
+                  <p className="mt-1 text-slate-700">Cost: <strong>{currency(quotationToIssue.totalCostEst)}</strong></p>
+                  <p className="mt-0.5 text-slate-700">Harga jual: <strong>{currency(quotationToIssue.totalSellingEst)}</strong></p>
+                </div>
+                <div className="sm:col-span-2">
+                  <p className="text-[10px] font-bold uppercase text-slate-500">Legalitas</p>
+                  {customer?.npwpVerified ? (
+                    <span className="mt-1 inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">Legalitas OK</span>
+                  ) : quotationToIssue.customerType === 'incidental' ? (
+                    <span className="mt-1 inline-flex rounded-full bg-red-50 px-2.5 py-1 text-[10px] font-bold text-red-700">Legalitas belum OK · Job tidak dapat diterbitkan</span>
+                  ) : (
+                    <span className="mt-1 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-bold text-slate-600">Legalitas tidak wajib untuk customer reguler</span>
+                  )}
+                  {!customer && <p className="mt-1 text-[10px] font-semibold text-red-700">Data customer tidak ditemukan; Job tidak dapat diterbitkan.</p>}
+                </div>
+              </div>
+
+              {margin < 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
+                  <p className="font-bold text-amber-900">Peringatan: Margin Minus {currency(margin)}</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-amber-800">
+                    Estimasi biaya lebih tinggi daripada harga jual. Pastikan sudah ada persetujuan sebelum menerbitkan Job Number.
+                  </p>
+                  <label className="mt-3 flex cursor-pointer items-start gap-2 text-[11px] font-semibold text-amber-950">
+                    <input
+                      type="checkbox"
+                      checked={negativeMarginApproved}
+                      onChange={(event) => {
+                        setNegativeMarginApproved(event.target.checked);
+                        setActionError('');
+                      }}
+                      className="mt-0.5 h-4 w-4 accent-amber-700"
+                    />
+                    <span>Saya telah memperoleh persetujuan untuk melanjutkan Job dengan margin minus.</span>
+                  </label>
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1 font-semibold text-slate-700">
+                  PIC Exim (opsional)
+                  <input
+                    value={eximPicForm}
+                    onChange={(event) => setEximPicForm(event.target.value)}
+                    placeholder="Nama PIC Exim"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </label>
+                <label className="block space-y-1 font-semibold text-slate-700 sm:col-span-2">
+                  Catatan khusus untuk tim lapangan (opsional)
+                  <textarea
+                    rows={2}
+                    value={jobShipmentNoteForm}
+                    onChange={(event) => setJobShipmentNoteForm(event.target.value)}
+                    placeholder="Instruksi penting, jadwal, atau kondisi khusus..."
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </label>
+              </div>
+
+              {actionError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{actionError}</p>}
+
+              <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuotationToIssue(null);
+                    setActionError('');
+                  }}
+                  className="rounded-lg border border-slate-200 px-4 py-2 font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={!canIssue}
+                  className="rounded-lg bg-blue-700 px-4 py-2 font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+                >
+                  Terbitkan {pendingJobNumber}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
+
+      <Modal
         isOpen={executiveOverviewOpen}
         onClose={() => setExecutiveOverviewOpen(false)}
         title="Ringkasan Eksekutif · Lintas Divisi"
@@ -2732,47 +3475,52 @@ export const WorkflowWorkspace: React.FC = () => {
           const totalOutstanding = invoices.reduce((sum, inv) => sum + inv.outstandingBalance, 0);
           const overdueCount = invoices.filter((inv) => isInvoiceOverdue(inv.dueDate, inv.outstandingBalance)).length;
           const activeJobCount = jobs.filter((item) => item.workflowStage !== 'invoiced').length;
+          const recentActivityLogs = activityLogs.slice(0, 10);
 
           return (
             <div className="space-y-4 text-xs">
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-4">
                   <p className="text-[10px] font-bold uppercase text-slate-500">Total Job</p>
                   <p className="mt-1 text-xl font-black text-slate-900">{jobs.length}</p>
                   <p className="mt-0.5 text-[11px] text-slate-500">{activeJobCount} masih berjalan</p>
                 </div>
-                <div className="rounded-xl border border-blue-200 bg-blue-50 p-3">
+                <div className="min-w-0 rounded-xl border border-blue-200 bg-blue-50 p-4">
                   <p className="text-[10px] font-bold uppercase text-blue-700">Total Omzet</p>
-                  <p className="mt-1 text-lg font-black text-blue-900">{currency(totalOmzet)}</p>
+                  <p className="mt-1 break-words text-base font-black leading-snug tabular-nums text-blue-900 sm:text-lg">{currency(totalOmzet)}</p>
                   <p className="mt-0.5 text-[11px] text-blue-700">{invoices.length} invoice diterbitkan</p>
                 </div>
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                <div className="min-w-0 rounded-xl border border-amber-200 bg-amber-50 p-4">
                   <p className="text-[10px] font-bold uppercase text-amber-800">Piutang Tertunggak</p>
-                  <p className="mt-1 text-lg font-black text-amber-900">{currency(totalOutstanding)}</p>
+                  <p className="mt-1 break-words text-base font-black leading-snug tabular-nums text-amber-900 sm:text-lg">{currency(totalOutstanding)}</p>
                   <p className="mt-0.5 text-[11px] text-amber-800">{overdueCount} invoice jatuh tempo</p>
                 </div>
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                <div className="min-w-0 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
                   <p className="text-[10px] font-bold uppercase text-emerald-700">Estimasi Margin</p>
-                  <p className="mt-1 text-lg font-black text-emerald-900">{currency(totalOmzet - totalCost)}</p>
-                  <p className="mt-0.5 text-[11px] text-emerald-700">Cost: {currency(totalCost)}</p>
+                  <p className="mt-1 break-words text-base font-black leading-snug tabular-nums text-emerald-900 sm:text-lg">{currency(totalOmzet - totalCost)}</p>
+                  <p className="mt-0.5 text-[11px] text-emerald-700">Biaya: {currency(totalCost)}</p>
                 </div>
               </div>
 
               <div className="rounded-xl border border-slate-200 p-3">
                 <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Aktivitas Terbaru Lintas Divisi ({activityLogs.length})
+                  Aktivitas Terbaru Lintas Divisi ({recentActivityLogs.length})
                 </p>
                 {activityLogs.length === 0 ? (
                   <p className="text-[11px] text-slate-400">Belum ada aktivitas tercatat. Aktivitas akan muncul otomatis saat tim melakukan aksi di workflow.</p>
                 ) : (
-                  <div className="max-h-56 space-y-1.5 overflow-y-auto">
-                    {activityLogs.slice(0, 10).map((log) => (
-                      <div key={log.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
-                        <span>
-                          <strong className="text-red-700">{log.jobNo}</strong> · <strong>{log.actorName}</strong> ({log.actorRole.replace(/_/g, ' ')}) — {log.action}
-                        </span>
-                        <span className="text-[10px] text-slate-400">{log.createdAt}</span>
-                      </div>
+                  <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                    {recentActivityLogs.map((log) => (
+                      <article key={log.id} className="grid gap-1.5 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+                        <p className="min-w-0 text-[11px] leading-relaxed text-slate-700">
+                          <strong className="text-red-700">{log.jobNo}</strong>
+                          <span className="px-1 text-slate-400">·</span>
+                          <strong>{log.actorName}</strong>
+                          <span className="text-slate-500"> ({log.actorRole.replace(/_/g, ' ')})</span>
+                          <span> — {log.action}</span>
+                        </p>
+                        <time className="text-[10px] text-slate-400 sm:whitespace-nowrap sm:pt-0.5">{log.createdAt}</time>
+                      </article>
                     ))}
                   </div>
                 )}

@@ -67,7 +67,10 @@ interface AuthContextType {
   requestQuotationRevision: (quotationId: string) => void;
   reviseQuotation: (quotationId: string, revision: Pick<Quotation, 'serviceType' | 'cargoDescription' | 'totalSellingEst' | 'totalCostEst' | 'validUntil' | 'rfqNo' | 'incoterm' | 'rateSections'>) => void;
   updateCustomerLegalStatus: (customerId: string, verified: boolean) => void;
-  createJobFromQuotation: (quotationId: string) => void;
+  createJobFromQuotation: (
+    quotationId: string,
+    assignment?: { jobNumber?: string; eximPic?: string; shipmentNote?: string },
+  ) => void;
   completeEximWork: (jobId: string, incoterm: string, documentsComplete: boolean) => void;
   decideAdditionalCost: (jobId: string, hasAdditionalCost: boolean) => void;
   saveAdditionalCost: (jobId: string, amount: number) => void;
@@ -123,9 +126,10 @@ const normalizeUserRole = (value: unknown): UserRole | null => {
     case 'finance':
     case 'admin_invoice':
       return 'admin_invoice';
-    case 'manager':
     case 'accounting':
       return 'accounting';
+    case 'manager':
+      return 'sales_marketing';
     default:
       return null;
   }
@@ -765,6 +769,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...data,
       id: `quo-${Date.now()}`,
       estimatedMargin: data.totalSellingEst - data.totalCostEst,
+      salesPic: data.salesPic || user?.fullName || 'Sales & Marketing',
       customerType: data.customerType || 'regular',
       workflowStage: data.workflowStage || 'customer_review',
       revisionNumber: data.revisionNumber || 0,
@@ -856,7 +861,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const createJobFromQuotation = (quotationId: string) => {
+  const createJobFromQuotation: AuthContextType['createJobFromQuotation'] = (quotationId, assignment = {}) => {
     const quotation = quotations.find((item) => item.id === quotationId);
     if (!quotation || quotation.workflowStage !== 'ready_for_support') {
       throw new Error('Quotation belum siap diterima Sales Support.');
@@ -866,8 +871,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Legalitas customer insidental belum terverifikasi di Master Customer.');
     }
 
-    const sequence = jobs.filter((job) => job.workflowStage !== 'legacy').length + 1;
-    const jobNumber = `HPL-${new Date().getFullYear()}-${String(sequence).padStart(4, '0')}`;
+    const currentYear = new Date().getFullYear();
+    const jobNumberPrefix = `HPL-${currentYear}-`;
+    const nextSequence = jobs.reduce((highest, job) => {
+      if (!job.jobNo.startsWith(jobNumberPrefix)) return highest;
+      const sequence = Number(job.jobNo.slice(jobNumberPrefix.length));
+      return Number.isInteger(sequence) ? Math.max(highest, sequence) : highest;
+    }, 0) + 1;
+    const jobNumber = assignment.jobNumber || `${jobNumberPrefix}${String(nextSequence).padStart(4, '0')}`;
+    if (jobs.some((job) => job.jobNo === jobNumber)) {
+      throw new Error(`Job Number ${jobNumber} sudah digunakan. Tutup konfirmasi dan coba lagi untuk mendapatkan nomor terbaru.`);
+    }
     const job = toJob({
       id: `j-${Date.now()}`,
       jobNumber,
@@ -875,6 +889,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       customerId: quotation.customerId,
       shipmentType: 'Export',
       mode: quotation.serviceType,
+      pol: quotation.origin,
+      pod: quotation.destination,
       date: new Date().toLocaleDateString('id-ID'),
       currentStatus: 'Exim',
       quotationStatus: 'Approved',
@@ -885,6 +901,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...job,
       quotationId: quotation.id,
       workflowStage: 'exim_work',
+      assignedExim: assignment.eximPic?.trim() || '',
+      shipmentNote: assignment.shipmentNote?.trim() || '',
+      incoterm: quotation.incoterm || '',
       sellingPrice: quotation.totalSellingEst,
       costingTotal: quotation.totalCostEst,
       margin: quotation.estimatedMargin,

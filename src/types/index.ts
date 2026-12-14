@@ -115,6 +115,7 @@ export interface Job extends AssignedJob {
   margin: number;
   quotationId: string | null;
   workflowStage: JobWorkflowStage;
+  assignedExim?: string;
   incoterm: string;
   documentsComplete: boolean;
   additionalCost: number;
@@ -193,6 +194,7 @@ export interface Quotation {
   issuedAt?: string;
   paymentTerms?: string;
   notes?: string;
+  salesPic?: string;
   subtotal?: number;
   taxAmount?: number;
   lineItems?: QuotationLineItem[];

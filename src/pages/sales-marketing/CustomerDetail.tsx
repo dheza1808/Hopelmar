@@ -19,6 +19,7 @@ import {
   UploadCloud,
   ExternalLink,
   LoaderCircle,
+  Trash2,
 } from 'lucide-react';
 
 const customerDocumentTypes = [
@@ -52,7 +53,7 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
   onBackToList,
   onCreateJobForCustomer,
 }) => {
-  const { customers, jobs, user } = useAuth();
+  const { customers, jobs, user, updateCustomerLegalStatus } = useAuth();
   const customer = customers.find(c => c.id === customerId) || customers[0];
 
   const [yearFilter, setYearFilter] = useState('2025');
@@ -83,7 +84,11 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
           .eq('customer_key', customer.accountCode)
           .order('created_at', { ascending: false });
         if (error) throw error;
-        if (active) setCustomerDocuments((data || []) as CustomerLegalDocument[]);
+        if (active) {
+          const loadedDocuments = (data || []) as CustomerLegalDocument[];
+          setCustomerDocuments(loadedDocuments);
+          if (customer?.id) updateCustomerLegalStatus(customer.id, loadedDocuments.length > 0);
+        }
       } catch (error) {
         if (active) setDocumentError(error instanceof Error ? error.message : 'Dokumen customer gagal dimuat.');
       } finally {
@@ -92,7 +97,7 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
     })();
 
     return () => { active = false; };
-  }, [customer?.accountCode]);
+  }, [customer?.accountCode, customer?.id]);
 
   const handleUploadCustomerDocument = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -153,7 +158,11 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
         throw recordError;
       }
 
-      setCustomerDocuments((current) => [data as CustomerLegalDocument, ...current]);
+      setCustomerDocuments((current) => {
+        const next = [data as CustomerLegalDocument, ...current];
+        if (customer?.id) updateCustomerLegalStatus(customer.id, next.length > 0);
+        return next;
+      });
       setDocumentFile(null);
       setOtherDocumentName('');
       form.reset();
@@ -178,6 +187,32 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
       link.click();
     } catch (error) {
       setDocumentError(error instanceof Error ? `Dokumen tidak dapat dibuka: ${error.message}` : 'Dokumen tidak dapat dibuka.');
+    }
+  };
+
+  const handleDeleteCustomerDocument = async (item: CustomerLegalDocument) => {
+    if (!window.confirm(`Hapus dokumen "${item.document_name}"?`)) return;
+
+    setDocumentError('');
+    try {
+      const { error: storageError } = await supabase.storage
+        .from('customer-documents')
+        .remove([item.file_path]);
+      if (storageError) throw storageError;
+
+      const { error: recordError } = await supabase
+        .from('customer_documents')
+        .delete()
+        .eq('id', item.id);
+      if (recordError) throw recordError;
+
+      setCustomerDocuments((current) => {
+        const next = current.filter((document) => document.id !== item.id);
+        if (customer?.id) updateCustomerLegalStatus(customer.id, next.length > 0);
+        return next;
+      });
+    } catch (error) {
+      setDocumentError(error instanceof Error ? `Dokumen gagal dihapus: ${error.message}` : 'Dokumen gagal dihapus.');
     }
   };
 
@@ -387,7 +422,7 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
 
       <section className="rounded-xl border border-slate-200/90 bg-white shadow-sm">
         <div className="border-b border-slate-100 p-4">
-          <h3 className="text-sm font-bold text-slate-900">Dokumen legalitas customer</h3>
+          <h3 className="text-sm font-bold text-slate-900">Dokumen legalitas customer ({customerDocuments.length})</h3>
           <p className="mt-1 text-[11px] text-slate-500">
             Disimpan pada master customer untuk digunakan kembali pada quotation dan job berikutnya. File bersifat privat.
           </p>
@@ -405,13 +440,22 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
                     {' · '}{new Date(item.created_at).toLocaleDateString('id-ID')}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleOpenCustomerDocument(item.file_path)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[10px] font-bold text-blue-700 hover:bg-blue-50"
-                >
-                  <ExternalLink className="h-3 w-3" /> Buka
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenCustomerDocument(item.file_path)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[10px] font-bold text-blue-700 hover:bg-blue-50"
+                  >
+                    <ExternalLink className="h-3 w-3" /> Buka
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteCustomerDocument(item)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-[10px] font-bold text-red-700 hover:bg-red-50"
+                  >
+                    <Trash2 className="h-3 w-3" /> Hapus
+                  </button>
+                </div>
               </div>
             )) : (
               <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
