@@ -1,6 +1,6 @@
 import React from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { 
+import {
   LayoutDashboard,
   Users,
   FileText,
@@ -15,11 +15,14 @@ import {
   Wallet,
   Scale,
   History,
-  LogOut 
+  LogOut
 } from 'lucide-react';
 import type { UserRole } from '../../types';
 
-export const roleNavItems: Record<UserRole, { id: string; label: string; icon: typeof LayoutDashboard }[]> = {
+export const roleNavItems: Record<
+  UserRole,
+  { id: string; label: string; icon: typeof LayoutDashboard }[]
+> = {
   sales_marketing: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
@@ -27,6 +30,7 @@ export const roleNavItems: Record<UserRole, { id: string; label: string; icon: t
     { id: 'quotations', label: 'Quotation', icon: FileText },
     { id: 'pnl-report', label: 'Report PNL', icon: BarChart3 },
   ],
+
   sales_support: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
@@ -34,12 +38,14 @@ export const roleNavItems: Record<UserRole, { id: string; label: string; icon: t
     { id: 'extra-costs', label: 'Biaya Tambahan', icon: Coins },
     { id: 'vendors', label: 'Data Vendor/Agent', icon: ContactRound },
   ],
+
   exim: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
     { id: 'field-tasks', label: 'Task Lapangan', icon: ClipboardList },
     { id: 'customs-documents', label: 'Dokumen Pabean', icon: FolderOpen },
   ],
+
   admin_invoice: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
@@ -47,6 +53,7 @@ export const roleNavItems: Record<UserRole, { id: string; label: string; icon: t
     { id: 'payments', label: 'Pembayaran Masuk', icon: CreditCard },
     { id: 'petty-cash', label: 'Pengeluaran Operasional', icon: Wallet },
   ],
+
   accounting: [
     { id: 'dashboard', label: 'Dashboard Keuangan', icon: LayoutDashboard },
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
@@ -68,24 +75,35 @@ const roleLabels: Record<UserRole, string> = {
   accounting: 'Accounting',
 };
 
-export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => {
+export const Sidebar: React.FC<SidebarProps> = ({
+  activeTab,
+  setActiveTab,
+}) => {
   const { logout, role, setSelectedCustomerId } = useAuth();
 
-  const handleNavClick = (tab: string) => {908
+  const handleNavClick = (tab: string) => {
     setActiveTab(tab);
-    if (tab !== 'customers') setSelectedCustomerId(null);
+
+    if (tab !== 'customers') {
+      setSelectedCustomerId(null);
+    }
   };
 
   const navItems = role ? roleNavItems[role] : [];
 
   return (
     <aside className="w-[240px] bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-[calc(100vh-60px)] font-['Plus_Jakarta_Sans',sans-serif]">
+
       {/* Active Perspective Card */}
       <div className="px-2.5 pb-0.5 pt-2.5">
-       <div className="p-2.5 bg-slate-50/70 border border-slate-200/80 rounded-xl flex items-center justify-between">
+        <div className="p-2.5 bg-slate-50/70 border border-slate-200/80 rounded-xl flex items-center justify-between">
           <div>
-            <div className="text-[9px] font-medium text-slate-400 uppercase tracking-wide">Active Perspective</div>
-            <div className="text-xs font-bold text-slate-800">Role: {role ? roleLabels[role] : 'Unknown'}</div>
+            <div className="text-[9px] font-medium text-slate-400 uppercase tracking-wide">
+              Active Perspective
+            </div>
+            <div className="text-xs font-bold text-slate-800">
+              Role: {role ? roleLabels[role] : 'Unknown'}
+            </div>
           </div>
         </div>
       </div>
@@ -96,6 +114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
+
             return (
               <button
                 key={item.id}
@@ -106,7 +125,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
                     : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${isActive ? 'text-[#b91c1c]' : 'text-slate-500'}`} />
+                <Icon
+                  className={`w-4 h-4 ${
+                    isActive ? 'text-[#b91c1c]' : 'text-slate-500'
+                  }`}
+                />
                 <span>{item.label}</span>
               </button>
             );
