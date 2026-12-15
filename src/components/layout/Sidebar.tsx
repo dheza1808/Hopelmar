@@ -13,7 +13,6 @@ import {
   ReceiptText,
   CreditCard,
   Wallet,
-  ShoppingCart,
   Scale,
   History,
   LogOut 
@@ -46,8 +45,7 @@ export const roleNavItems: Record<UserRole, { id: string; label: string; icon: t
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
     { id: 'billing', label: 'Billing/Invoice', icon: ReceiptText },
     { id: 'payments', label: 'Pembayaran Masuk', icon: CreditCard },
-    { id: 'procurement', label: 'Pengadaan Internal', icon: ShoppingCart },
-    { id: 'petty-cash', label: 'Petty Cash', icon: Wallet },
+    { id: 'petty-cash', label: 'Pengeluaran Operasional', icon: Wallet },
   ],
   accounting: [
     { id: 'dashboard', label: 'Dashboard Keuangan', icon: LayoutDashboard },

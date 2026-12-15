@@ -50,6 +50,29 @@ const formatDate = (value: string) => {
 
 const formatCurrency = (value: number) => `Rp ${value.toLocaleString('id-ID')}`;
 
+const getPrintColumnWidths = (headers: string[]) => {
+  const weights = headers.map((header) => {
+    const label = header.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (/^(qty|quantity|jumlah|id|date|tanggal|uom)$/.test(label)
+      || /^no(?: |$)/.test(label)
+      || /(?:^| )(?:date|tanggal)$/.test(label)
+      || / no$/.test(label)) return 6;
+    if (/currency|tax|status|incoterm|etd|eta|rate/.test(label)) return 9;
+    if (/amount|total|price|paid|balance|nominal/.test(label)) return 13;
+    if (/description|remarks|detail|reason|address|notes|service/.test(label)) return 23;
+    return 14;
+  });
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  let allocatedWidth = 0;
+
+  return weights.map((weight, index) => {
+    if (index === weights.length - 1) return `${100 - allocatedWidth}%`;
+    const width = Math.round((weight / totalWeight) * 10000) / 100;
+    allocatedWidth += width;
+    return `${width}%`;
+  });
+};
+
 const renderQuotationRateTable = (
   title: string,
   lines: QuotationRateLine[],
@@ -72,7 +95,11 @@ const renderQuotationRateTable = (
     </tr>`;
   }).join('');
   const columnCount = rateColumns.length + 4;
+  const rateWidth = rateColumns.length >= 4 ? 8 : rateColumns.length === 3 ? 10 : 12;
+  const widths = [28, 8, ...rateColumns.map(() => rateWidth), 8];
+  widths.push(100 - widths.reduce((sum, width) => sum + width, 0));
   return `<table class="charges rate-table">
+    <colgroup>${widths.map((width) => `<col style="width:${width}%">`).join('')}</colgroup>
     <thead>
       <tr><th colspan="${columnCount}" class="section-title">${escapeHtml(title)}</th></tr>
       <tr><th>Description</th><th>Currency</th>${headers}<th>UOM</th><th>Remarks</th></tr>
@@ -126,6 +153,14 @@ export const printQuotationDocument = (quotation: Quotation, customer?: Customer
         ]),
       ].join('')
     : `<table class="charges">
+        <colgroup>
+          <col style="width:32%">
+          <col style="width:6%">
+          <col style="width:14%">
+          <col style="width:13%">
+          <col style="width:16%">
+          <col style="width:19%">
+        </colgroup>
         <thead>
           <tr><th colspan="6" class="section-title">OFFERED SERVICES</th></tr>
           <tr><th>Description</th><th>Qty</th><th>Unit Price</th><th>Tax</th><th>Amount</th><th>Remarks</th></tr>
@@ -156,6 +191,12 @@ export const printQuotationDocument = (quotation: Quotation, customer?: Customer
       </header>
 
       <table class="details">
+        <colgroup>
+          <col style="width:15%">
+          <col style="width:35%">
+          <col style="width:15%">
+          <col style="width:35%">
+        </colgroup>
         <tbody>
           <tr><th>Date</th><td>${escapeHtml(formatDate(quotation.issuedAt || new Date().toISOString()))}</td><th>Quotation No.</th><td>${escapeHtml(quotation.quotationNo)}</td></tr>
           <tr><th>RFQ No.</th><td>${escapeHtml(quotation.rfqNo || '-')}</td><th>Incoterm</th><td>${escapeHtml(quotation.incoterm || '-')}</td></tr>
@@ -207,22 +248,11 @@ export const printQuotationDocument = (quotation: Quotation, customer?: Customer
     .details td { width: 35%; }
     .intro { margin: 12px 0 9px; line-height: 1.4; }
     .charges { table-layout: fixed; font-size: 8px; }
-    .charges th, .charges td { border: 1px solid #777; padding: 5px 4px; vertical-align: top; }
+    .charges th, .charges td { border: 1px solid #777; padding: 5px 4px; vertical-align: top; overflow-wrap: anywhere; }
     .charges thead tr:not(:first-child) { background: #eee; }
     .charges thead th { text-align: center; }
     .charges .section-title { background: #8a171a; color: #fff; font-size: 9px; letter-spacing: .5px; }
-    .charges th:nth-child(1) { width: 26%; }
-    .charges th:nth-child(2) { width: 7%; }
-    .charges th:nth-child(3) { width: 17%; }
-    .charges th:nth-child(4) { width: 12%; }
-    .charges th:nth-child(5) { width: 18%; }
-    .charges th:nth-child(6) { width: 20%; }
     .rate-table { margin-bottom: 8px; font-size: 7.5px; }
-    .rate-table th:nth-child(1) { width: 24%; }
-    .rate-table th:nth-child(2) { width: 8%; }
-    .rate-table th:nth-child(3), .rate-table th:nth-child(4), .rate-table th:nth-child(5), .rate-table th:nth-child(6) { width: 10%; }
-    .rate-table th:nth-child(7) { width: 12%; }
-    .rate-table th:nth-child(8) { width: 16%; }
     .number { text-align: right; white-space: nowrap; }
     .charges tfoot th { text-align: right; }
     .charges .total { background: #f5e8e8; font-weight: 700; }
@@ -279,6 +309,7 @@ export const printJobOrder = (job: Job) => {
     </header>
     <p class="date">Tanggal: ${escapeHtml(formatDate(job.date || new Date().toISOString()))}</p>
     <table>
+      <colgroup>${[12, 9, 7, 10, 5, 9, 7, 7, 6, 6, 5, 9, 8].map((width) => `<col style="width:${width}%">`).join('')}</colgroup>
       <thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead>
       <tbody><tr>${fields.map((field) => `<td>${escapeHtml(field || '-')}</td>`).join('')}</tr></tbody>
     </table>
@@ -389,6 +420,7 @@ export const printDocument = (
   `).join('');
   const tableMarkup = table ? `
     <table class="items">
+      <colgroup>${getPrintColumnWidths(table.headers).map((width) => `<col style="width:${width}">`).join('')}</colgroup>
       <thead><tr>${table.headers.map((header) => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead>
       <tbody>${table.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell || '-')}</td>`).join('')}</tr>`).join('')}</tbody>
     </table>
@@ -413,9 +445,9 @@ export const printDocument = (
           th, td { border-bottom: 1px solid #e2e8f0; padding: 12px 10px; text-align: left; vertical-align: top; }
           th { color: #475569; font-size: 12px; font-weight: 600; width: 32%; }
           td { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
-          .items { margin: 24px 0; }
+          .items { margin: 24px 0; table-layout: fixed; }
           .items th { background: #ea580c; color: white; text-align: center; width: auto; }
-          .items td { border: 1px solid #cbd5e1; }
+          .items td { border: 1px solid #cbd5e1; overflow-wrap: anywhere; }
           footer { border-top: 1px solid #cbd5e1; color: #64748b; font-size: 10px; margin-top: 36px; padding-top: 10px; }
         `;
   const content = `

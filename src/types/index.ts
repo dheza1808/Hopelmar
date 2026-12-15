@@ -300,7 +300,15 @@ export interface PettyCashEntry {
   id: string;
   description: string;
   amount: number;
+  items?: PettyCashLineItem[];
+  expenseDate?: string;
   createdAt: string;
+}
+
+export interface PettyCashLineItem {
+  description: string;
+  quantity: number;
+  unitPrice: number;
 }
 
 export interface DebitNote {

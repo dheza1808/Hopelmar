@@ -54,7 +54,7 @@ Deno.serve(async (request: Request) => {
       .from('push_subscriptions')
       .select('id, subscription')
       .eq('user_id', userData.user.id)
-      .eq('device_type', 'mobile');
+      .eq('device_type', 'desktop');
     if (subscriptionError) throw subscriptionError;
 
     webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);

@@ -12,6 +12,7 @@ import {
   PnlReport,
   PaymentMethod,
   PettyCashEntry,
+  PettyCashLineItem,
   ProcurementRequest,
   Quotation,
   QuotationWorkflowStage,
@@ -85,7 +86,7 @@ interface AuthContextType {
   addFieldTask: (task: Omit<FieldTask, 'id' | 'completed'>) => void;
   completeFieldTask: (taskId: string) => void;
   addProcurementRequest: (description: string, amount: number) => void;
-  addPettyCashEntry: (description: string, amount: number) => void;
+  addPettyCashEntry: (expenseDate: string, items: PettyCashLineItem[]) => void;
   addDebitNote: (jobId: string, amount: number, reason: string) => void;
 }
 
@@ -1123,14 +1124,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, ...prev]);
   };
 
-  const addPettyCashEntry = (description: string, amount: number) => {
-    if (!description.trim() || !Number.isFinite(amount) || amount <= 0) {
-      throw new Error('Isi deskripsi dan nominal pengeluaran operasional dengan benar.');
+  const addPettyCashEntry = (expenseDate: string, items: PettyCashLineItem[]) => {
+    const parsedExpenseDate = new Date(expenseDate);
+    if (
+      Number.isNaN(parsedExpenseDate.getTime())
+      || parsedExpenseDate.toISOString().slice(0, 10) !== expenseDate
+    ) {
+      throw new Error('Pilih tanggal pengeluaran yang valid.');
+    }
+
+    const normalizedItems = items.map((item) => ({
+      description: item.description.trim(),
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+    }));
+    if (
+      normalizedItems.length === 0
+      || normalizedItems.some((item) => (
+        !item.description
+        || !Number.isFinite(item.quantity)
+        || item.quantity <= 0
+        || !Number.isFinite(item.unitPrice)
+        || item.unitPrice <= 0
+        || !Number.isFinite(item.quantity * item.unitPrice)
+      ))
+    ) {
+      throw new Error('Isi nama barang/jasa, jumlah, dan harga satuan setiap item dengan benar.');
+    }
+    const amount = normalizedItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Total pengeluaran operasional harus lebih dari nol.');
     }
     setPettyCashEntries((prev) => [{
       id: `cash-${Date.now()}`,
-      description: description.trim(),
+      description: normalizedItems.map((item) => item.description).join(', '),
       amount,
+      items: normalizedItems,
+      expenseDate,
       createdAt: new Date().toLocaleString('id-ID'),
     }, ...prev]);
   };

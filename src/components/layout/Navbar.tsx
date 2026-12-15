@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { Search, Plus, Bell, HelpCircle, X, Smartphone, LoaderCircle } from 'lucide-react';
+import { Search, Plus, Bell, HelpCircle, X, Smartphone, LoaderCircle, Mail } from 'lucide-react';
 import hopelmarSymbol from '../../../assets/hopelmar-symbol.jpeg';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
@@ -476,13 +476,24 @@ export const Navbar: React.FC<NavbarProps> = ({
                   )) : <p className="p-5 text-center text-xs text-slate-500">Belum ada notifikasi.</p>}
                 </div>
                 <div className="border-t border-slate-100 p-3">
-                  <button type="button" onClick={() => void handlePushToggle()} disabled={pushBusy} className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                    {pushBusy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Smartphone className="h-4 w-4" />}
-                    {pushBusy ? 'Memproses...' : pushEnabled ? 'Matikan notifikasi HP' : 'Aktifkan notifikasi HP'}
-                  </button>
-                  {pushMessage && <p role="status" className="mt-2 text-center text-[10px] text-slate-600">{pushMessage}</p>}
+                  {getPushDeviceType() === 'mobile' ? (
+                    <div className="rounded-lg bg-blue-50 p-3 text-center">
+                      <Mail className="mx-auto h-4 w-4 text-blue-700" />
+                      <p className="mt-1 text-[11px] font-bold text-slate-800">Notifikasi HP dikirim melalui email</p>
+                      <p className="mt-1 break-all text-[10px] text-slate-600">{user?.email}</p>
+                      <p className="mt-2 text-[10px] text-slate-500">Email hanya berisi pemberitahuan. Tindak lanjut tetap dilakukan melalui laptop/PC.</p>
+                    </div>
+                  ) : (
+                    <>
+                      <button type="button" onClick={() => void handlePushToggle()} disabled={pushBusy} className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                        {pushBusy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Smartphone className="h-4 w-4" />}
+                        {pushBusy ? 'Memproses...' : pushEnabled ? 'Matikan notifikasi browser' : 'Aktifkan notifikasi browser'}
+                      </button>
+                      {pushMessage && <p role="status" className="mt-2 text-center text-[10px] text-slate-600">{pushMessage}</p>}
+                      <p className="mt-2 text-center text-[10px] text-slate-500">Di HP, notifikasi workflow dikirim melalui email. Pekerjaan tetap dilakukan di laptop/PC.</p>
+                    </>
+                  )}
                   {notificationError && <p role="status" className="mt-2 text-center text-[10px] text-red-600">{notificationError}</p>}
-                  <p className="mt-2 text-center text-[10px] text-slate-500">Di HP hanya menerima pemberitahuan. Perbaikan dokumen dilakukan di laptop/PC.</p>
                 </div>
               </div>
             )}
