@@ -2,9 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { roleNavItems } from '../../components/layout/Sidebar';
 import { useAuth } from '../../context/AuthContext';
-import { CustomerAccount, Invoice, Job, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, PettyCashEntry, Quotation, QuotationRateSections } from '../../types';
+import { CustomerAccount, Invoice, Job, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, PettyCashEntry, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
 import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ClipboardList, Clock3, Download, ExternalLink, FileText, Pencil, Printer, Search, Trash2, Truck, Users, Wallet } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { getQuotationRateColumns, getQuotationRateValues } from '../../lib/quotationRateColumns';
 import { printDocument, printJobOrder, printPnlReport, printQuotationDocument } from '../../lib/printDocument';
 import { CustomerLegalDocuments } from '../../components/shared/CustomerLegalDocuments';
 import { Modal } from '../../components/shared/Modal';
@@ -43,8 +44,139 @@ const formatExpenseDate = (date: string) => {
     year: 'numeric',
   });
 };
-const incotermOptions = ['EXW', 'FCA', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP', 'FAS', 'FOB', 'CFR', 'CIF'];
+const incotermOptions = ['EXW', 'FCA', 'CPT', 'CIP', 'DAP', 'DDU', 'DDP', 'FAS', 'FOB', 'CFR', 'CIF'];
 const JOB_HISTORY_PAGE_SIZE = 10;
+type QuotationFormState = {
+  customerId: string;
+  manualCustomerName: string;
+  manualCustomerAddress: string;
+  customerType: 'regular' | 'incidental';
+  salesPic: string;
+  rfqNo: string;
+  incoterm: string;
+  serviceType: string;
+  cargoDescription: string;
+  origin: string;
+  destination: string;
+  totalSellingEst: number;
+  totalCostEst: number;
+  validUntil: string;
+  paymentTerms: string;
+  notes: string;
+  rateSections: QuotationRateSections;
+};
+const QUOTATION_DRAFT_PREFIX = 'hopelmar.quotation-draft.';
+const quotationDraftKey = (userId: string) => `${QUOTATION_DRAFT_PREFIX}${userId}`;
+let handledInitialReloadDraftCleanup = false;
+const isExplicitPageReload = () => {
+  if (typeof window === 'undefined') return false;
+  const doc = window.document as Document & { wasDiscarded?: boolean };
+  if (doc?.wasDiscarded) return false;
+  const navEntries = window.performance?.getEntriesByType?.('navigation') as PerformanceNavigationTiming[] | undefined;
+  if (navEntries && navEntries.length > 0) {
+    return navEntries[0].type === 'reload';
+  }
+  return window.performance?.navigation?.type === 1;
+};
+const clearQuotationDraftOnReload = () => {
+  if (handledInitialReloadDraftCleanup || typeof window === 'undefined') return;
+  handledInitialReloadDraftCleanup = true;
+  if (!isExplicitPageReload()) return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.sessionStorage.length; i += 1) {
+      const key = window.sessionStorage.key(i);
+      if (key && key.startsWith(QUOTATION_DRAFT_PREFIX)) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => window.sessionStorage.removeItem(key));
+  } catch (error) {
+    console.error('Failed to clear quotation draft on reload.', error);
+  }
+};
+const isRecord = (value: unknown): value is Record<string, unknown> => (
+  typeof value === 'object' && value !== null
+);
+const isQuotationRateLine = (value: unknown): value is QuotationRateLine => (
+  isRecord(value)
+  && typeof value.description === 'string'
+  && typeof value.currency === 'string'
+  && (typeof value.rate20ft === 'string' || typeof value.rate20ft === 'number' || value.rate20ft === null)
+  && (typeof value.rate40ft === 'string' || typeof value.rate40ft === 'number' || value.rate40ft === null)
+  && (typeof value.rateLcl === 'string' || typeof value.rateLcl === 'number' || value.rateLcl === null)
+  && typeof value.rateOthers === 'string'
+  && typeof value.uom === 'string'
+  && typeof value.remarks === 'string'
+);
+const isQuotationRateSections = (value: unknown): value is QuotationRateSections => (
+  isRecord(value)
+  && Array.isArray(value.oceanFreight)
+  && value.oceanFreight.every(isQuotationRateLine)
+  && Array.isArray(value.exw)
+  && value.exw.every(isQuotationRateLine)
+  && Array.isArray(value.oceanImportHandling)
+  && value.oceanImportHandling.every(isQuotationRateLine)
+);
+const isQuotationFormState = (value: unknown): value is QuotationFormState => (
+  isRecord(value)
+  && typeof value.customerId === 'string'
+  && typeof value.manualCustomerName === 'string'
+  && typeof value.manualCustomerAddress === 'string'
+  && (value.customerType === 'regular' || value.customerType === 'incidental')
+  && typeof value.salesPic === 'string'
+  && typeof value.rfqNo === 'string'
+  && typeof value.incoterm === 'string'
+  && typeof value.serviceType === 'string'
+  && typeof value.cargoDescription === 'string'
+  && typeof value.origin === 'string'
+  && typeof value.destination === 'string'
+  && typeof value.totalSellingEst === 'number'
+  && typeof value.totalCostEst === 'number'
+  && typeof value.validUntil === 'string'
+  && typeof value.paymentTerms === 'string'
+  && typeof value.notes === 'string'
+  && isQuotationRateSections(value.rateSections)
+);
+const createQuotationFormState = (customers: CustomerAccount[]): QuotationFormState => ({
+  customerId: customers[0]?.id || '',
+  manualCustomerName: '',
+  manualCustomerAddress: '',
+  customerType: 'regular',
+  salesPic: '',
+  rfqNo: '',
+  incoterm: '',
+  serviceType: '',
+  cargoDescription: '',
+  origin: '',
+  destination: '',
+  totalSellingEst: 0,
+  totalCostEst: 0,
+  validUntil: '',
+  paymentTerms: customers[0]?.creditTerms || '',
+  notes: '',
+  rateSections: createDefaultQuotationRateSections(),
+});
+const restoreQuotationFormState = (
+  userId: string | undefined,
+  defaults: QuotationFormState,
+): QuotationFormState => {
+  clearQuotationDraftOnReload();
+  if (!userId) return defaults;
+  try {
+    const savedDraft = window.sessionStorage.getItem(quotationDraftKey(userId));
+    if (!savedDraft) return defaults;
+    const parsedDraft: unknown = JSON.parse(savedDraft);
+    if (!isQuotationFormState(parsedDraft)) {
+      console.error('The saved quotation draft has an invalid format.');
+      return defaults;
+    }
+    return parsedDraft;
+  } catch (error) {
+    console.error('Failed to restore the quotation draft.', error);
+    return defaults;
+  }
+};
 const getInvoiceLineItems = (invoice: Invoice, jobs: Job[], quotations: Quotation[]) => {
   if (invoice.lineItems?.length) return invoice.lineItems;
 
@@ -67,18 +199,35 @@ const getInvoiceLineItems = (invoice: Invoice, jobs: Job[], quotations: Quotatio
   return [
     ...baseItems,
     ...(job.additionalCost > 0
-      ? [{ description: 'Biaya tambahan', amount: job.additionalCost }]
+      ? [{
+          description: job.additionalCostDescription
+            ? `Biaya tambahan: ${job.additionalCostDescription}`
+            : 'Biaya tambahan',
+          amount: job.additionalCost,
+        }]
       : []),
   ];
 };
-const getNextJobNumber = (jobs: Job[]) => {
-  const prefix = `HPL-${new Date().getFullYear()}-`;
+const getNextJobNumberParts = (jobs: Job[], rawPrefix: string) => {
+  const cleanPrefix = rawPrefix.trim().replace(/-+$/, '');
+  if (!cleanPrefix) {
+    return { prefix: '', sequence: '0001', fullNumber: '' };
+  }
+  const fullPrefix = `${cleanPrefix}-`;
+  const upperPrefix = fullPrefix.toUpperCase();
   const nextSequence = jobs.reduce((highest, job) => {
-    if (!job.jobNo.startsWith(prefix)) return highest;
-    const sequence = Number(job.jobNo.slice(prefix.length));
+    if (!job.jobNo.toUpperCase().startsWith(upperPrefix)) return highest;
+    const remainder = job.jobNo.slice(fullPrefix.length);
+    if (!/^\d+$/.test(remainder)) return highest;
+    const sequence = Number(remainder);
     return Number.isInteger(sequence) ? Math.max(highest, sequence) : highest;
   }, 0) + 1;
-  return `${prefix}${String(nextSequence).padStart(4, '0')}`;
+  const sequence = String(nextSequence).padStart(4, '0');
+  return {
+    prefix: cleanPrefix,
+    sequence,
+    fullNumber: `${fullPrefix}${sequence}`,
+  };
 };
 
 const downloadCsv = (filename: string, headers: string[], rows: (string | number)[][]) => {
@@ -167,6 +316,22 @@ const jobStageLabels: Record<JobWorkflowStage, string> = {
   support_extra_cost: 'Input biaya tambahan',
   ready_for_invoice: 'Selesai · menunggu invoice',
   invoiced: 'Invoice telah dibuat',
+};
+
+const shipmentStatusLabels: Record<JobStatus, string> = {
+  draft: 'Persiapan / Draft',
+  booking_confirmed: 'Booking Dikonfirmasi',
+  in_transit: 'Dalam Perjalanan (In Transit)',
+  customs_clearance: 'Proses Bea Cukai (Customs)',
+  pending_customs: 'Pending Pabean',
+  delivered: 'Sudah Tiba / Terkirim (Delivered)',
+};
+
+const toDateInputValue = (value?: string) => {
+  if (!value || value === 'TBD') return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const parsed = parseReportDate(value);
+  return parsed ? getLocalDateString(parsed) : '';
 };
 
 const getJobStatusBadge = (job: Job): { pill: string; dot: string } => {
@@ -294,7 +459,6 @@ export const WorkflowWorkspace: React.FC = () => {
     addVendor,
     updateVendorInfo,
     deleteVendor,
-    addVendorBill,
     reconcileVendorBill,
     addFieldTask,
     completeFieldTask,
@@ -333,10 +497,17 @@ export const WorkflowWorkspace: React.FC = () => {
   const salesFilterRef = useRef<HTMLDivElement>(null);
   const [selectedJobDetail, setSelectedJobDetail] = useState<Job | null>(null);
   const [quotationToIssue, setQuotationToIssue] = useState<Quotation | null>(null);
-  const [pendingJobNumber, setPendingJobNumber] = useState('');
+  const [jobNumberPrefix, setJobNumberPrefix] = useState(`HPL-${new Date().getFullYear()}`);
   const [eximPicForm, setEximPicForm] = useState('');
   const [jobShipmentNoteForm, setJobShipmentNoteForm] = useState('');
   const [negativeMarginApproved, setNegativeMarginApproved] = useState(false);
+  const [supportJobSearch, setSupportJobSearch] = useState('');
+  const [supportJobMonth, setSupportJobMonth] = useState('all');
+  const [supportJobSort, setSupportJobSort] = useState<'month-desc' | 'month-asc' | 'jobno-asc' | 'jobno-desc'>('month-desc');
+  const [supportJobStageFilter, setSupportJobStageFilter] = useState<JobWorkflowStage | 'all'>('all');
+  const [supportJobModeFilter, setSupportJobModeFilter] = useState<'all' | 'sea' | 'air'>('all');
+  const [supportJobTypeFilter, setSupportJobTypeFilter] = useState<'all' | 'Export' | 'Import'>('all');
+  const [supportJobPage, setSupportJobPage] = useState(1);
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerLegalFilter, setCustomerLegalFilter] = useState<'all' | 'verified' | 'unverified'>('all');
   const [customerDocumentCounts, setCustomerDocumentCounts] = useState<Record<string, number>>({});
@@ -346,7 +517,10 @@ export const WorkflowWorkspace: React.FC = () => {
   const [expandedInvoiceId, setExpandedInvoiceId] = useState<string | null>(null);
   const [salesPnlDate, setSalesPnlDate] = useState('');
   const [salesPnlMarginFilter, setSalesPnlMarginFilter] = useState<'all' | 'profit' | 'loss'>('all');
+  const [salesPnlCustomerFilter, setSalesPnlCustomerFilter] = useState('all');
+  const [salesPnlSalesFilter, setSalesPnlSalesFilter] = useState('all');
   const [salesPnlSearch, setSalesPnlSearch] = useState('');
+  const [quotationConfirmationOpen, setQuotationConfirmationOpen] = useState(false);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -397,6 +571,7 @@ export const WorkflowWorkspace: React.FC = () => {
     vesselOrFlight: '',
     containerNo: '',
     blNumber: '',
+    pibAjuNo: '',
     etd: '',
     eta: '',
     origin: '',
@@ -416,7 +591,13 @@ export const WorkflowWorkspace: React.FC = () => {
   });
   const [editingVendorId, setEditingVendorId] = useState<string | null>(null);
   const [deletingVendorId, setDeletingVendorId] = useState<string | null>(null);
-  const [vendorEditForm, setVendorEditForm] = useState({ name: '', type: '', contact: '' });
+  const [vendorEditForm, setVendorEditForm] = useState({
+    picName: '',
+    name: '',
+    country: '',
+    email: '',
+    phone: '',
+  });
   const SALES_JOB_PAGE_SIZE = 10;
 
   const openShipmentModal = (job: Job) => {
@@ -427,8 +608,9 @@ export const WorkflowWorkspace: React.FC = () => {
       vesselOrFlight: job.vesselOrFlight === 'TBD' ? '' : (job.vesselOrFlight || ''),
       containerNo: job.containerNo === 'TBD' ? '' : (job.containerNo || ''),
       blNumber: job.blNumber || '',
-      etd: job.etd === 'TBD' ? '' : (job.etd || ''),
-      eta: job.eta === 'TBD' ? '' : (job.eta || ''),
+      pibAjuNo: job.pibAjuNo || '',
+      etd: toDateInputValue(job.etd),
+      eta: toDateInputValue(job.eta),
       origin: job.origin === 'TBD' ? '' : (job.origin || ''),
       destination: job.destination === 'TBD' ? '' : (job.destination || ''),
       status: job.status || 'booking_confirmed',
@@ -441,7 +623,7 @@ export const WorkflowWorkspace: React.FC = () => {
     setActionError('');
     setSuccessMessage('');
     setQuotationToIssue(quotation);
-    setPendingJobNumber(getNextJobNumber(jobs));
+    setJobNumberPrefix(`HPL-${new Date().getFullYear()}`);
     setEximPicForm('');
     setJobShipmentNoteForm('');
     setNegativeMarginApproved(false);
@@ -450,6 +632,11 @@ export const WorkflowWorkspace: React.FC = () => {
   const handleConfirmJobIssue = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!quotationToIssue) return;
+    const { fullNumber } = getNextJobNumberParts(jobs, jobNumberPrefix);
+    if (!fullNumber) {
+      setActionError('Kode awalan Job Number wajib diisi.');
+      return;
+    }
     const margin = quotationToIssue.totalSellingEst - quotationToIssue.totalCostEst;
     if (margin < 0 && !negativeMarginApproved) {
       setActionError('Persetujuan margin minus wajib dicentang sebelum Job Number diterbitkan.');
@@ -457,11 +644,11 @@ export const WorkflowWorkspace: React.FC = () => {
     }
 
     if (runAction(() => createJobFromQuotation(quotationToIssue.id, {
-      jobNumber: pendingJobNumber,
+      jobNumber: fullNumber,
       eximPic: eximPicForm,
       shipmentNote: jobShipmentNoteForm,
     }))) {
-      setSuccessMessage(`Job ${pendingJobNumber} berhasil diterbitkan dan siap diproses Exim.`);
+      setSuccessMessage(`Job ${fullNumber} berhasil diterbitkan dan siap diproses Exim.`);
       setQuotationToIssue(null);
     }
   };
@@ -507,10 +694,22 @@ export const WorkflowWorkspace: React.FC = () => {
   const [incoterms, setIncoterms] = useState<Record<string, string>>({});
   const [documentsConfirmed, setDocumentsConfirmed] = useState<Record<string, boolean>>({});
   const [extraCosts, setExtraCosts] = useState<Record<string, number>>({});
+  const [extraCostDescriptions, setExtraCostDescriptions] = useState<Record<string, string>>({});
   const [customsDocumentNotes, setCustomsDocumentNotes] = useState<Record<string, string>>({});
-  const [vendorForm, setVendorForm] = useState({ name: '', type: '', contact: '' });
-  const [vendorBillForm, setVendorBillForm] = useState({ vendorId: '', jobId: '', invoiceNumber: '', amount: 0 });
-  const [fieldTaskForm, setFieldTaskForm] = useState({ jobId: '', description: '', phone: '' });
+  const [vendorForm, setVendorForm] = useState({
+    picName: '',
+    name: '',
+    country: '',
+    email: '',
+    phone: '',
+  });
+  const [fieldTaskForm, setFieldTaskForm] = useState({
+    jobId: '',
+    description: '',
+    opsSelection: '',
+    customOpsName: '',
+    dueDate: '',
+  });
   const [prospectForm, setProspectForm] = useState({ companyName: '', contactPerson: '', email: '', phone: '', salesPic: '' });
   const [cashForm, setCashForm] = useState(createCashForm);
   const [cashReportMode, setCashReportMode] = useState<'daily' | 'monthly'>('daily');
@@ -519,23 +718,46 @@ export const WorkflowWorkspace: React.FC = () => {
   const [paymentForms, setPaymentForms] = useState<Record<string, number>>({});
   const [paymentMethodForms, setPaymentMethodForms] = useState<Record<string, PaymentMethod>>({});
   const [debitNoteForm, setDebitNoteForm] = useState({ jobId: '', amount: 0, reason: '' });
-  const [quotationForm, setQuotationForm] = useState({
-    customerId: customers[0]?.id || '',
-    customerType: 'regular' as 'regular' | 'incidental',
-    salesPic: '',
-    rfqNo: '',
-    incoterm: '',
-    serviceType: '',
-    cargoDescription: '',
-    origin: '',
-    destination: '',
-    totalSellingEst: 0,
-    totalCostEst: 0,
-    validUntil: '',
-    paymentTerms: customers[0]?.creditTerms || '',
-    notes: '',
-    rateSections: createDefaultQuotationRateSections(),
-  });
+  const [quotationForm, setQuotationForm] = useState<QuotationFormState>(() => restoreQuotationFormState(
+    user?.id,
+    createQuotationFormState(customers),
+  ));
+  const quotationFormRef = useRef(quotationForm);
+  quotationFormRef.current = quotationForm;
+
+  useEffect(() => {
+    if (!user?.id) return;
+    try {
+      window.sessionStorage.setItem(quotationDraftKey(user.id), JSON.stringify(quotationForm));
+    } catch (error) {
+      console.error('Failed to save the quotation draft.', error);
+    }
+  }, [quotationForm, user?.id]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    const flushDraft = () => {
+      try {
+        window.sessionStorage.setItem(quotationDraftKey(user.id), JSON.stringify(quotationFormRef.current));
+      } catch (error) {
+        console.error('Failed to flush the quotation draft.', error);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' || document.hidden) {
+        flushDraft();
+      }
+    };
+
+    window.addEventListener('blur', flushDraft);
+    window.addEventListener('pagehide', flushDraft);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', flushDraft);
+      window.removeEventListener('pagehide', flushDraft);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [user?.id]);
 
   const role = userRole;
   const workspaceNotifications = useMemo<WorkspaceNotification[]>(() => {
@@ -610,7 +832,7 @@ export const WorkflowWorkspace: React.FC = () => {
         results.push({ id: `job-${job.id}`, label: job.jobNo, detail: `${job.customerName} · ${job.serviceType} · ${job.blNumber || 'No. BL/AWB belum ada'}`, tab: 'job-history' });
       }
     });
-    if (role === 'sales_marketing') {
+    if (role === 'sales_marketing' || role === 'sales_support') {
       quotations.forEach((item) => {
         if ([item.quotationNo, item.customerName, item.serviceType].some((value) => value.toLowerCase().includes(term))) {
           results.push({ id: `quotation-${item.id}`, label: item.quotationNo, detail: `${item.customerName} · ${item.serviceType}`, tab: 'quotations' });
@@ -647,9 +869,27 @@ export const WorkflowWorkspace: React.FC = () => {
   const handleCreateQuotation = (event: React.FormEvent) => {
     event.preventDefault();
     setFormError('');
-    const customer = customers.find((item) => item.id === quotationForm.customerId);
-    if (!customer) {
+    setQuotationConfirmationOpen(true);
+  };
+
+  const confirmCreateQuotation = () => {
+    setQuotationConfirmationOpen(false);
+    setFormError('');
+    const isManualCustomer = quotationForm.customerId === 'other';
+    const customer = isManualCustomer
+      ? null
+      : customers.find((item) => item.id === quotationForm.customerId);
+    const manualCustomerName = quotationForm.manualCustomerName.trim();
+    if (!isManualCustomer && !customer) {
       setFormError('Pilih customer sebelum membuat quotation.');
+      return;
+    }
+    if (isManualCustomer && !manualCustomerName) {
+      setFormError('Nama customer wajib diisi ketika memilih Lainnya.');
+      return;
+    }
+    if (isManualCustomer && !quotationForm.manualCustomerAddress.trim()) {
+      setFormError('Alamat customer wajib diisi ketika memilih Lainnya.');
       return;
     }
     if (!normalizeSalesPerson(quotationForm.salesPic)) {
@@ -657,25 +897,32 @@ export const WorkflowWorkspace: React.FC = () => {
       return;
     }
     const rateLines = [
-      ...quotationForm.rateSections.oceanFreight,
-      ...quotationForm.rateSections.exw,
-      ...quotationForm.rateSections.oceanImportHandling,
+      ...quotationForm.rateSections.oceanFreight.map((line) => ({ line, section: 'oceanFreight' as const })),
+      ...quotationForm.rateSections.exw.map((line) => ({ line, section: 'exw' as const })),
+      ...quotationForm.rateSections.oceanImportHandling.map((line) => ({ line, section: 'oceanImportHandling' as const })),
     ];
-    const invalidRate = rateLines.some((line) => (
-      [line.rate20ft, line.rate40ft, line.rateLcl].some((rate) => rate !== null && (!Number.isFinite(rate) || rate < 0))
-    ));
+    const invalidRate = rateLines.some(({ line, section }) => getQuotationRateValues(
+      quotationForm.rateSections,
+      section,
+      line,
+    ).some((rate) => typeof rate === 'number' && (!Number.isFinite(rate) || rate < 0)));
     if (invalidRate) {
       setFormError('Tarif quotation harus berupa angka nol atau lebih.');
       return;
     }
-    const pricedLines = rateLines.filter((line) => (
-      [line.rate20ft, line.rate40ft, line.rateLcl].some((rate) => rate !== null)
-    ));
+    const pricedLines = rateLines.filter(({ line, section }) => getQuotationRateValues(
+      quotationForm.rateSections,
+      section,
+      line,
+    ).some((rate) => rate !== null && rate !== ''));
     if (!pricedLines.length) {
       setFormError('Isi setidaknya satu tarif pada tabel penawaran.');
       return;
     }
-    if (pricedLines.some((line) => !line.currency.trim())) {
+    if (pricedLines.some(({ line, section }) => (
+      getQuotationRateColumns(quotationForm.rateSections, section).some((column) => column.field === 'currency')
+      && !line.currency.trim()
+    ))) {
       setFormError('Isi mata uang pada setiap baris yang memiliki tarif.');
       return;
     }
@@ -685,32 +932,67 @@ export const WorkflowWorkspace: React.FC = () => {
       return;
     }
 
-    const saved = runAction(() => addQuotation({
-      quotationNo: `QUO-HPL-${new Date().getFullYear()}-${String(quotations.length + 1).padStart(4, '0')}`,
-      customerId: customer.id,
-      customerName: customer.companyName,
-      customerType: quotationForm.customerType,
-      salesPic: quotationForm.salesPic,
-      rfqNo: quotationForm.rfqNo.trim(),
-      incoterm: quotationForm.incoterm.trim(),
-      origin: quotationForm.origin,
-      destination: quotationForm.destination,
-      serviceType: quotationForm.serviceType,
-      cargoDescription: quotationForm.cargoDescription,
-      totalSellingEst,
-      totalCostEst: Number(quotationForm.totalCostEst),
-      issuedAt: new Date().toISOString().slice(0, 10),
-      paymentTerms: quotationForm.paymentTerms,
-      notes: quotationForm.notes,
-      subtotal: totalSellingEst,
-      taxAmount: 0,
-      rateSections: quotationForm.rateSections,
-      status: quotationForm.customerType === 'regular' ? 'Approved' : 'sent',
-      validUntil: quotationForm.validUntil,
-      workflowStage: quotationForm.customerType === 'regular' ? 'ready_for_support' : 'customer_review',
-    }));
+    const saved = runAction(() => {
+      let customerId = customer?.id || '';
+      let customerName = customer?.companyName || '';
+
+      if (isManualCustomer) {
+        customerId = addCustomer({
+          accountCode: `#CUSTOMER-${String(customers.length + 1).padStart(4, '0')}`,
+          companyName: manualCustomerName,
+          category: 'Customer insidental',
+          contactPerson: 'Belum diisi',
+          roleTitle: 'PIC',
+          phone: 'Belum diisi',
+          email: 'Belum diisi',
+          address: quotationForm.manualCustomerAddress.trim(),
+          npwpVerified: false,
+          totalTeu: 0,
+          airWeightKg: 0,
+          creditTerms: quotationForm.paymentTerms || 'Belum ditentukan',
+          creditStatus: 'Belum ditentukan',
+          industry: 'Belum ditentukan',
+          status: 'Inactive',
+          region: 'Belum ditentukan',
+          salesPic: quotationForm.salesPic,
+          createdAt: new Date().toISOString().slice(0, 10),
+        });
+        customerName = manualCustomerName;
+      }
+
+      addQuotation({
+        quotationNo: `QUO-HPL-${new Date().getFullYear()}-${String(quotations.length + 1).padStart(4, '0')}`,
+        customerId,
+        customerName,
+        customerType: isManualCustomer ? 'incidental' : quotationForm.customerType,
+        salesPic: quotationForm.salesPic,
+        rfqNo: quotationForm.rfqNo.trim(),
+        incoterm: quotationForm.incoterm.trim(),
+        origin: quotationForm.origin,
+        destination: quotationForm.destination,
+        serviceType: quotationForm.serviceType,
+        cargoDescription: quotationForm.cargoDescription,
+        totalSellingEst,
+        totalCostEst: Number(quotationForm.totalCostEst),
+        issuedAt: new Date().toISOString().slice(0, 10),
+        paymentTerms: quotationForm.paymentTerms,
+        notes: quotationForm.notes,
+        subtotal: totalSellingEst,
+        taxAmount: 0,
+        rateSections: quotationForm.rateSections,
+        status: isManualCustomer
+          ? 'sent'
+          : (quotationForm.customerType === 'regular' ? 'Approved' : 'sent'),
+        validUntil: quotationForm.validUntil,
+        workflowStage: isManualCustomer
+          ? 'customer_review'
+          : (quotationForm.customerType === 'regular' ? 'ready_for_support' : 'customer_review'),
+      });
+    });
     if (saved) setQuotationForm((current) => ({
       ...current,
+      manualCustomerName: '',
+      manualCustomerAddress: '',
       rfqNo: '',
       incoterm: '',
       serviceType: '',
@@ -736,9 +1018,33 @@ export const WorkflowWorkspace: React.FC = () => {
       incoterm: quotation.incoterm || '',
       rateSections: quotation.rateSections
         ? {
-            oceanFreight: quotation.rateSections.oceanFreight.map((line) => ({ ...line })),
-            exw: quotation.rateSections.exw.map((line) => ({ ...line })),
-            oceanImportHandling: quotation.rateSections.oceanImportHandling.map((line) => ({ ...line })),
+            freightType: quotation.rateSections.freightType || 'ocean',
+            oceanFreight: quotation.rateSections.oceanFreight.map((line) => ({
+              ...line,
+              additionalRates: line.additionalRates ? { ...line.additionalRates } : undefined,
+            })),
+            exw: quotation.rateSections.exw.map((line) => ({
+              ...line,
+              additionalRates: line.additionalRates ? { ...line.additionalRates } : undefined,
+            })),
+            oceanImportHandling: quotation.rateSections.oceanImportHandling.map((line) => ({
+              ...line,
+              additionalRates: line.additionalRates ? { ...line.additionalRates } : undefined,
+            })),
+            additionalColumns: quotation.rateSections.additionalColumns
+              ? {
+                  oceanFreight: quotation.rateSections.additionalColumns.oceanFreight?.map((column) => ({ ...column })),
+                  exw: quotation.rateSections.additionalColumns.exw?.map((column) => ({ ...column })),
+                  oceanImportHandling: quotation.rateSections.additionalColumns.oceanImportHandling?.map((column) => ({ ...column })),
+                }
+              : undefined,
+            columns: quotation.rateSections.columns
+              ? {
+                  oceanFreight: quotation.rateSections.columns.oceanFreight?.map((column) => ({ ...column })),
+                  exw: quotation.rateSections.columns.exw?.map((column) => ({ ...column })),
+                  oceanImportHandling: quotation.rateSections.columns.oceanImportHandling?.map((column) => ({ ...column })),
+                }
+              : undefined,
           }
         : createDefaultQuotationRateSections(),
     });
@@ -747,24 +1053,31 @@ export const WorkflowWorkspace: React.FC = () => {
   const handleRevision = (event: React.FormEvent, quotationId: string) => {
     event.preventDefault();
     const rateLines = [
-      ...revision.rateSections.oceanFreight,
-      ...revision.rateSections.exw,
-      ...revision.rateSections.oceanImportHandling,
+      ...revision.rateSections.oceanFreight.map((line) => ({ line, section: 'oceanFreight' as const })),
+      ...revision.rateSections.exw.map((line) => ({ line, section: 'exw' as const })),
+      ...revision.rateSections.oceanImportHandling.map((line) => ({ line, section: 'oceanImportHandling' as const })),
     ];
-    if (rateLines.some((line) => (
-      [line.rate20ft, line.rate40ft, line.rateLcl].some((rate) => rate !== null && (!Number.isFinite(rate) || rate < 0))
-    ))) {
+    if (rateLines.some(({ line, section }) => getQuotationRateValues(
+      revision.rateSections,
+      section,
+      line,
+    ).some((rate) => typeof rate === 'number' && (!Number.isFinite(rate) || rate < 0)))) {
       setFormError('Tarif quotation harus berupa angka nol atau lebih.');
       return;
     }
-    const pricedLines = rateLines.filter((line) => (
-      [line.rate20ft, line.rate40ft, line.rateLcl].some((rate) => rate !== null)
-    ));
+    const pricedLines = rateLines.filter(({ line, section }) => getQuotationRateValues(
+      revision.rateSections,
+      section,
+      line,
+    ).some((rate) => rate !== null && rate !== ''));
     if (!pricedLines.length) {
       setFormError('Isi setidaknya satu tarif pada tabel penawaran.');
       return;
     }
-    if (pricedLines.some((line) => !line.currency.trim())) {
+    if (pricedLines.some(({ line, section }) => (
+      getQuotationRateColumns(revision.rateSections, section).some((column) => column.field === 'currency')
+      && !line.currency.trim()
+    ))) {
       setFormError('Isi mata uang pada setiap baris yang memiliki tarif.');
       return;
     }
@@ -778,13 +1091,14 @@ export const WorkflowWorkspace: React.FC = () => {
   const handleCreateProspect = (event: React.FormEvent) => {
     event.preventDefault();
     const companyName = prospectForm.companyName.trim();
-    if (!companyName || !prospectForm.email.trim() || !prospectForm.phone.trim() || !prospectForm.salesPic) {
+    const salesPic = prospectForm.salesPic.trim();
+    if (!companyName || !prospectForm.email.trim() || !prospectForm.phone.trim() || !salesPic) {
       setFormError('Nama perusahaan, email, nomor telepon, dan Sales PIC wajib diisi.');
       return;
     }
     const saved = runAction(() => addCustomer({
       companyName,
-      salesPic: prospectForm.salesPic,
+      salesPic,
       accountCode: `#PROSPECT-${String(customers.length + 1).padStart(4, '0')}`,
       category: 'Prospek',
       contactPerson: prospectForm.contactPerson.trim() || 'Belum diisi',
@@ -809,25 +1123,8 @@ export const WorkflowWorkspace: React.FC = () => {
 
   const handleAddVendor = (event: React.FormEvent) => {
     event.preventDefault();
-    if (runAction(() => addVendor(vendorForm))) setVendorForm({ name: '', type: '', contact: '' });
-  };
-
-  const handleAddVendorBill = (event: React.FormEvent) => {
-    event.preventDefault();
-    const vendor = vendors.find((item) => item.id === vendorBillForm.vendorId);
-    const job = jobs.find((item) => item.id === vendorBillForm.jobId);
-    if (!vendor || !job) {
-      setFormError('Pilih vendor dan job untuk invoice vendor.');
-      return;
-    }
-    if (runAction(() => addVendorBill({
-      vendorId: vendor.id,
-      vendorName: vendor.name,
-      jobNumber: job.jobNo,
-      invoiceNumber: vendorBillForm.invoiceNumber,
-      amount: Number(vendorBillForm.amount),
-    }))) {
-      setVendorBillForm({ vendorId: '', jobId: '', invoiceNumber: '', amount: 0 });
+    if (runAction(() => addVendor(vendorForm))) {
+      setVendorForm({ picName: '', name: '', country: '', email: '', phone: '' });
     }
   };
 
@@ -838,12 +1135,27 @@ export const WorkflowWorkspace: React.FC = () => {
       setFormError('Pilih job untuk task lapangan.');
       return;
     }
+    const resolvedOpsName = fieldTaskForm.opsSelection === 'other'
+      ? fieldTaskForm.customOpsName.trim()
+      : fieldTaskForm.opsSelection.trim();
+    if (!resolvedOpsName) {
+      setFormError('Pilih atau ketik nama ops lapangan.');
+      return;
+    }
+    if (!fieldTaskForm.dueDate) {
+      setFormError('Pilih due date task lapangan.');
+      return;
+    }
     if (runAction(() => addFieldTask({
       jobId: job.id,
       jobNumber: job.jobNo,
       description: fieldTaskForm.description,
-      phone: fieldTaskForm.phone.trim(),
-    }))) setFieldTaskForm({ jobId: '', description: '', phone: '' });
+      opsName: resolvedOpsName,
+      createdAt: getLocalDateString(),
+      dueDate: fieldTaskForm.dueDate,
+    }))) {
+      setFieldTaskForm({ jobId: '', description: '', opsSelection: '', customOpsName: '', dueDate: '' });
+    }
   };
 
   const handleDownloadDocument = async (storagePath: string) => {
@@ -898,6 +1210,12 @@ export const WorkflowWorkspace: React.FC = () => {
       ? quotations.filter((quotation) => ['customer_review', 'revision_requested', 'legality_check'].includes(quotation.workflowStage))
       : quotations;
     const selectedQuotationCustomer = customers.find((customer) => customer.id === quotationForm.customerId);
+    const selectedQuotationCustomerName = quotationForm.customerId === 'other'
+      ? quotationForm.manualCustomerName
+      : selectedQuotationCustomer?.companyName;
+    const selectedQuotationCustomerAddress = quotationForm.customerId === 'other'
+      ? quotationForm.manualCustomerAddress
+      : selectedQuotationCustomer?.address;
     const quotationNoPreview = `QUO-HPL-${new Date().getFullYear()}-${String(quotations.length + 1).padStart(4, '0')}`;
     const issueDate = new Date().toLocaleDateString('id-ID');
 
@@ -928,15 +1246,49 @@ export const WorkflowWorkspace: React.FC = () => {
                 Customer
                 <select required value={quotationForm.customerId} onChange={(event) => {
                   const customer = customers.find((item) => item.id === event.target.value);
-                  setQuotationForm({ ...quotationForm, customerId: event.target.value, paymentTerms: customer?.creditTerms || '' });
+                  setQuotationForm({
+                    ...quotationForm,
+                    customerId: event.target.value,
+                    manualCustomerName: event.target.value === 'other' ? quotationForm.manualCustomerName : '',
+                    manualCustomerAddress: event.target.value === 'other' ? quotationForm.manualCustomerAddress : '',
+                    customerType: event.target.value === 'other' ? 'incidental' : quotationForm.customerType,
+                    paymentTerms: customer?.creditTerms || '',
+                  });
                 }} className="w-full rounded border border-slate-300 px-3 py-2 text-sm">
                   <option value="">Pilih customer</option>
                   {customers.map((customer) => <CustomerOption key={customer.id} customer={customer} />)}
+                  <option value="other">Lainnya</option>
                 </select>
               </label>
+              {quotationForm.customerId === 'other' && (
+                <>
+                  <label className="block space-y-1 text-xs font-semibold text-slate-600">
+                    Nama customer
+                    <input
+                      required
+                      type="text"
+                      placeholder="Masukkan nama customer"
+                      value={quotationForm.manualCustomerName}
+                      onChange={(event) => setQuotationForm({ ...quotationForm, manualCustomerName: event.target.value })}
+                      className="w-full rounded border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs font-semibold text-slate-600">
+                    Alamat customer
+                    <textarea
+                      required
+                      rows={2}
+                      placeholder="Masukkan alamat customer"
+                      value={quotationForm.manualCustomerAddress}
+                      onChange={(event) => setQuotationForm({ ...quotationForm, manualCustomerAddress: event.target.value })}
+                      className="w-full rounded border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </label>
+                </>
+              )}
               <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-                <p className="font-bold text-slate-800">{selectedQuotationCustomer?.companyName || 'Nama customer'}</p>
-                <p className="mt-1">{selectedQuotationCustomer?.address || 'Alamat customer belum tersedia'}</p>
+                <p className="font-bold text-slate-800">{selectedQuotationCustomerName || 'Nama customer'}</p>
+                <p className="mt-1">{selectedQuotationCustomerAddress || 'Alamat customer belum tersedia'}</p>
                 {selectedQuotationCustomer && <p className="mt-1">{selectedQuotationCustomer.email} · {selectedQuotationCustomer.phone}</p>}
               </div>
               <label className="block space-y-1 text-xs font-semibold text-slate-600">
@@ -1008,6 +1360,7 @@ export const WorkflowWorkspace: React.FC = () => {
             </div>
             <QuotationRateEditor
               value={quotationForm.rateSections}
+              incoterm={quotationForm.incoterm}
               onChange={(rateSections) => setQuotationForm((current) => ({ ...current, rateSections }))}
             />
           </div>
@@ -1019,7 +1372,8 @@ export const WorkflowWorkspace: React.FC = () => {
             </label>
             <div className="w-full max-w-sm space-y-2 text-xs">
               <div className="flex justify-between"><span>Estimasi margin internal</span><strong>{currency(quotationForm.totalSellingEst - quotationForm.totalCostEst)}</strong></div>
-              <button type="submit" className="w-full rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-800">
+              <button type="submit" className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-3 text-sm font-bold text-white shadow-sm shadow-blue-700/20 transition hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2">
+                <FileText className="h-4 w-4" />
                 Buat &amp; kirim quotation
               </button>
             </div>
@@ -1091,6 +1445,7 @@ export const WorkflowWorkspace: React.FC = () => {
                   </div>
                   <QuotationRateEditor
                     value={revision.rateSections}
+                    incoterm={revision.incoterm}
                     onChange={(rateSections) => setRevision((current) => ({ ...current, rateSections }))}
                   />
                   <div className="flex gap-2">
@@ -1112,6 +1467,63 @@ export const WorkflowWorkspace: React.FC = () => {
     const readyQuotes = quotations.filter((quotation) => quotation.workflowStage === 'ready_for_support');
     const jobsAwaitingDecision = jobs.filter((job) => job.workflowStage === 'needs_extra_cost_decision');
     const jobsNeedingExtraCost = jobs.filter((job) => job.workflowStage === 'support_extra_cost');
+    const supportJobPeriods = Array.from(
+      new Set(
+        jobs
+          .map((job) => parseReportDate(job.date))
+          .filter((date): date is Date => Boolean(date))
+          .map((date) => reportPeriodForDate(date)),
+      ),
+    ).sort((a, b) => b.localeCompare(a));
+    const supportSearchTerm = supportJobSearch.trim().toLowerCase();
+    const filteredSupportJobs = jobs
+      .filter((job) => {
+        const parsedDate = parseReportDate(job.date);
+        const period = parsedDate ? reportPeriodForDate(parsedDate) : '';
+        const matchesMonth = supportJobMonth === 'all' || period === supportJobMonth;
+        const matchesStage = supportJobStageFilter === 'all' || job.workflowStage === supportJobStageFilter;
+        const matchesMode = supportJobModeFilter === 'all'
+          || (supportJobModeFilter === 'sea'
+            ? job.mode.toLowerCase().includes('sea')
+            : job.mode.toLowerCase().includes('air'));
+        const matchesType = supportJobTypeFilter === 'all' || job.shipmentType === supportJobTypeFilter;
+        const matchesSearch = !supportSearchTerm || [
+          job.jobNo,
+          job.customerName,
+          job.serviceType,
+          job.origin,
+          job.destination,
+          job.blNumber || '',
+          job.assignedExim || '',
+        ].some((value) => value.toLowerCase().includes(supportSearchTerm));
+        return matchesMonth && matchesStage && matchesMode && matchesType && matchesSearch;
+      })
+      .sort((a, b) => {
+        if (supportJobSort === 'jobno-asc') return a.jobNo.localeCompare(b.jobNo);
+        if (supportJobSort === 'jobno-desc') return b.jobNo.localeCompare(a.jobNo);
+        const dateA = parseReportDate(a.date)?.getTime() ?? 0;
+        const dateB = parseReportDate(b.date)?.getTime() ?? 0;
+        if (dateA !== dateB) {
+          return supportJobSort === 'month-asc' ? dateA - dateB : dateB - dateA;
+        }
+        return supportJobSort === 'month-asc'
+          ? a.jobNo.localeCompare(b.jobNo)
+          : b.jobNo.localeCompare(a.jobNo);
+      });
+    const SUPPORT_JOB_PAGE_SIZE = 10;
+    const supportJobTotalPages = Math.max(1, Math.ceil(filteredSupportJobs.length / SUPPORT_JOB_PAGE_SIZE));
+    const currentSupportJobPage = Math.min(supportJobPage, supportJobTotalPages);
+    const pagedSupportJobs = filteredSupportJobs.slice(
+      (currentSupportJobPage - 1) * SUPPORT_JOB_PAGE_SIZE,
+      currentSupportJobPage * SUPPORT_JOB_PAGE_SIZE,
+    );
+    const hasActiveSupportJobFilters = Boolean(
+      supportJobSearch
+      || supportJobMonth !== 'all'
+      || supportJobStageFilter !== 'all'
+      || supportJobModeFilter !== 'all'
+      || supportJobTypeFilter !== 'all',
+    );
     return (
       <div className="space-y-5">
         {(section === 'job-orders' || section === 'all') && <Panel title="Quotation final · Siap Terbit Job Number" subtitle="Periksa legalitas dan margin, lalu tinjau pratinjau nomor sebelum Job Order diterbitkan.">
@@ -1202,24 +1614,156 @@ export const WorkflowWorkspace: React.FC = () => {
               </div>
             ))}
             {jobsNeedingExtraCost.map((job) => (
-              <form key={job.id} onSubmit={(event) => { event.preventDefault(); runAction(() => saveAdditionalCost(job.id, extraCosts[job.id] || 0)); }} className="flex flex-wrap items-end justify-between gap-3 rounded-xl border p-4">
-                <div><p className="text-sm font-bold">{job.jobNo} · {job.customerName}</p><label className="mt-2 block text-xs font-semibold">Biaya tambahan (Rp)<input required min="1" type="number" value={extraCosts[job.id] || ''} onChange={(event) => setExtraCosts({ ...extraCosts, [job.id]: Number(event.target.value) })} className="mt-1 block rounded-lg border border-slate-300 px-3 py-2 text-sm" /></label></div>
-                <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-bold text-white">Simpan biaya tambahan</button>
+              <form
+                key={job.id}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (runAction(() => saveAdditionalCost(job.id, extraCosts[job.id] || 0, extraCostDescriptions[job.id] || ''))) {
+                    setExtraCosts((current) => ({ ...current, [job.id]: 0 }));
+                    setExtraCostDescriptions((current) => ({ ...current, [job.id]: '' }));
+                  }
+                }}
+                className="grid gap-3 rounded-xl border border-slate-200 p-4 md:grid-cols-[1fr_1.4fr_auto] md:items-end"
+              >
+                <div>
+                  <p className="text-sm font-bold text-slate-900">{job.jobNo} · {job.customerName}</p>
+                  <label className="mt-2 block text-xs font-semibold text-slate-700">
+                    Biaya tambahan (Rp)
+                    <input
+                      required
+                      min="1"
+                      type="number"
+                      value={extraCosts[job.id] || ''}
+                      onChange={(event) => setExtraCosts({ ...extraCosts, [job.id]: Number(event.target.value) })}
+                      className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </label>
+                </div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Deskripsi biaya tambahan
+                  <input
+                    required
+                    type="text"
+                    value={extraCostDescriptions[job.id] || ''}
+                    onChange={(event) => setExtraCostDescriptions({ ...extraCostDescriptions, [job.id]: event.target.value })}
+                    placeholder="Contoh: Biaya demurrage, storage pelabuhan, atau trucking tambahan"
+                    className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </label>
+                <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2.5 text-xs font-bold text-white hover:bg-blue-800">
+                  Simpan biaya tambahan
+                </button>
               </form>
             ))}
           </div>
         </Panel>}
-        {(section === 'job-orders' || section === 'all') && <Panel title="Job Aktif / Baru Diterbitkan" subtitle="Job terbaru dari Quotation final, siap ditinjau atau dicetak untuk tim Exim.">
-          {jobs.filter((job) => job.quotationId && job.workflowStage !== 'legacy').length === 0 ? (
-            <EmptyState>Job yang diterbitkan dari Quotation akan muncul di sini.</EmptyState>
+        {(section === 'job-orders' || section === 'all') && <Panel title="Daftar Job Order" subtitle={`Menampilkan ${filteredSupportJobs.length} dari ${jobs.length} Job Order · urutkan per bulan atau saring berdasarkan status, mode, dan tipe pengiriman.`}>
+          <div className="mb-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+            <label className="relative xl:col-span-2">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={supportJobSearch}
+                onChange={(event) => { setSupportJobSearch(event.target.value); setSupportJobPage(1); }}
+                placeholder="Cari Job No, customer, BL, rute, atau PIC..."
+                className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-xs"
+              />
+            </label>
+            <select
+              aria-label="Filter bulan Job Order"
+              value={supportJobMonth}
+              onChange={(event) => { setSupportJobMonth(event.target.value); setSupportJobPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="all">Semua Bulan</option>
+              {supportJobPeriods.map((period) => (
+                <option key={period} value={period}>{formatReportPeriod(period)}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Urutkan Job Order"
+              value={supportJobSort}
+              onChange={(event) => { setSupportJobSort(event.target.value as 'month-desc' | 'month-asc' | 'jobno-asc' | 'jobno-desc'); setSupportJobPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="month-desc">Urut: Bulan Terbaru</option>
+              <option value="month-asc">Urut: Bulan Terlama</option>
+              <option value="jobno-asc">Urut: Job Number A–Z</option>
+              <option value="jobno-desc">Urut: Job Number Z–A</option>
+            </select>
+            <select
+              aria-label="Filter status workflow"
+              value={supportJobStageFilter}
+              onChange={(event) => { setSupportJobStageFilter(event.target.value as JobWorkflowStage | 'all'); setSupportJobPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="all">Semua Status</option>
+              {(Object.keys(jobStageLabels) as JobWorkflowStage[]).map((stage) => (
+                <option key={stage} value={stage}>{jobStageLabels[stage]}</option>
+              ))}
+            </select>
+            <div className="flex gap-2">
+              <select
+                aria-label="Filter mode pengiriman"
+                value={supportJobModeFilter}
+                onChange={(event) => { setSupportJobModeFilter(event.target.value as 'all' | 'sea' | 'air'); setSupportJobPage(1); }}
+                className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700"
+              >
+                <option value="all">Semua Mode</option>
+                <option value="sea">Sea</option>
+                <option value="air">Air</option>
+              </select>
+              <select
+                aria-label="Filter tipe shipment"
+                value={supportJobTypeFilter}
+                onChange={(event) => { setSupportJobTypeFilter(event.target.value as 'all' | 'Export' | 'Import'); setSupportJobPage(1); }}
+                className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700"
+              >
+                <option value="all">Export / Import</option>
+                <option value="Export">Export</option>
+                <option value="Import">Import</option>
+              </select>
+            </div>
+          </div>
+          {hasActiveSupportJobFilters && (
+            <div className="mb-3 flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setSupportJobSearch('');
+                  setSupportJobMonth('all');
+                  setSupportJobStageFilter('all');
+                  setSupportJobModeFilter('all');
+                  setSupportJobTypeFilter('all');
+                  setSupportJobPage(1);
+                }}
+                className="text-xs font-bold text-red-700 hover:underline"
+              >
+                Reset semua filter
+              </button>
+            </div>
+          )}
+          {pagedSupportJobs.length === 0 ? (
+            <EmptyState>{jobs.length === 0 ? 'Job yang diterbitkan dari Quotation akan muncul di sini.' : 'Tidak ada Job Order yang cocok dengan filter yang dipilih.'}</EmptyState>
           ) : (
             <div className="space-y-2">
-              {jobs.filter((job) => job.quotationId && job.workflowStage !== 'legacy').slice(0, 5).map((job) => (
-                <div key={job.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs">
-                  <div className="min-w-[220px] flex-1">
-                    <p className="font-bold text-slate-900">{job.jobNo} · {job.customerName}</p>
-                    <p className="mt-1 text-slate-600">{job.serviceType} · {job.origin} → {job.destination}</p>
-                    <p className="mt-1 text-[10px] text-slate-500">PIC Exim: {job.assignedExim || 'Belum ditentukan'}</p>
+              {pagedSupportJobs.map((job) => {
+                const parsedDate = parseReportDate(job.date);
+                const monthLabel = parsedDate ? formatReportPeriod(reportPeriodForDate(parsedDate)) : 'Bulan belum tercatat';
+                const statusBadge = getJobStatusBadge(job);
+                return (
+                <div key={job.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs transition hover:bg-slate-50/70">
+                  <div className="min-w-[240px] flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-bold text-slate-900">{job.jobNo} · {job.customerName}</p>
+                      <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">{monthLabel}</span>
+                      <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${statusBadge.pill}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${statusBadge.dot}`} />
+                        {job.workflowStage === 'legacy' ? job.currentStatus : jobStageLabels[job.workflowStage]}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-slate-600">{job.shipmentType} · {job.mode} · {job.serviceType} · {job.origin} → {job.destination}</p>
+                    <p className="mt-1 text-[10px] text-slate-500">Tanggal: {job.date || '—'} · PIC Exim: {job.assignedExim || 'Belum ditentukan'}</p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <button type="button" onClick={() => runAction(() => printJobOrder(job))} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 font-bold text-slate-700 hover:bg-slate-50">
@@ -1230,7 +1774,34 @@ export const WorkflowWorkspace: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
+            </div>
+          )}
+          {supportJobTotalPages > 1 && (
+            <div className="mt-4 flex flex-col gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+              <span>
+                Menampilkan <strong>{(currentSupportJobPage - 1) * SUPPORT_JOB_PAGE_SIZE + 1}</strong>–<strong>{Math.min(currentSupportJobPage * SUPPORT_JOB_PAGE_SIZE, filteredSupportJobs.length)}</strong> dari <strong>{filteredSupportJobs.length}</strong> Job Order
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={currentSupportJobPage === 1}
+                  onClick={() => setSupportJobPage((p) => Math.max(1, p - 1))}
+                  className="rounded border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  ← Sebelumnya
+                </button>
+                <span className="px-2">Hal {currentSupportJobPage} / {supportJobTotalPages}</span>
+                <button
+                  type="button"
+                  disabled={currentSupportJobPage === supportJobTotalPages}
+                  onClick={() => setSupportJobPage((p) => Math.min(supportJobTotalPages, p + 1))}
+                  className="rounded border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Berikutnya →
+                </button>
+              </div>
             </div>
           )}
         </Panel>}
@@ -1941,13 +2512,14 @@ export const WorkflowWorkspace: React.FC = () => {
           <input placeholder="Nama PIC" value={prospectForm.contactPerson} onChange={(event) => setProspectForm({ ...prospectForm, contactPerson: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
           <input required type="email" placeholder="Email" value={prospectForm.email} onChange={(event) => setProspectForm({ ...prospectForm, email: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
           <input required placeholder="Nomor telepon" value={prospectForm.phone} onChange={(event) => setProspectForm({ ...prospectForm, phone: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-          <label className="space-y-1 text-xs font-semibold text-slate-600">
-            Sales PIC
-            <select required value={prospectForm.salesPic} onChange={(event) => setProspectForm({ ...prospectForm, salesPic: event.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
-              <option value="">Pilih Sales PIC</option>
-              {salesTeamMembers.map((name) => <option key={name} value={name}>{name}</option>)}
-            </select>
-          </label>
+          <input
+            required
+            type="text"
+            placeholder="Sales PIC"
+            value={prospectForm.salesPic}
+            onChange={(event) => setProspectForm({ ...prospectForm, salesPic: event.target.value })}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
           <button type="submit" className="w-fit rounded-lg bg-blue-700 px-4 py-2 text-sm font-bold text-white">Simpan prospek</button>
         </form>
         {formError && <p role="alert" className="mt-3 text-xs text-red-700">{formError}</p>}
@@ -2094,18 +2666,62 @@ export const WorkflowWorkspace: React.FC = () => {
 
   const renderVendors = () => (
     <div className="space-y-5">
-      <Panel title="Data vendor / agent">
-        <form onSubmit={handleAddVendor} className="grid gap-3 md:grid-cols-4">
-          <input required placeholder="Nama vendor/agent" value={vendorForm.name} onChange={(event) => setVendorForm({ ...vendorForm, name: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-          <input required placeholder="Jenis layanan" value={vendorForm.type} onChange={(event) => setVendorForm({ ...vendorForm, type: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-          <input placeholder="Kontak" value={vendorForm.contact} onChange={(event) => setVendorForm({ ...vendorForm, contact: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-          <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-bold text-white">Tambah vendor</button>
+      <Panel title="Data identitas vendor / agent" subtitle="Catat dan kelola identitas vendor atau agent (Nama PIC, PT, Negara, Email, dan No. HP).">
+        <form onSubmit={handleAddVendor} className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+          <input
+            required
+            placeholder="Nama PIC *"
+            value={vendorForm.picName}
+            onChange={(event) => setVendorForm({ ...vendorForm, picName: event.target.value })}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+          <input
+            required
+            placeholder="Nama PT / Perusahaan *"
+            value={vendorForm.name}
+            onChange={(event) => setVendorForm({ ...vendorForm, name: event.target.value })}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+          <input
+            required
+            placeholder="Negara *"
+            value={vendorForm.country}
+            onChange={(event) => setVendorForm({ ...vendorForm, country: event.target.value })}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+          <input
+            required
+            type="email"
+            placeholder="Email *"
+            value={vendorForm.email}
+            onChange={(event) => setVendorForm({ ...vendorForm, email: event.target.value })}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+          <input
+            required
+            type="tel"
+            placeholder="No. HP *"
+            value={vendorForm.phone}
+            onChange={(event) => setVendorForm({ ...vendorForm, phone: event.target.value })}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+          <button type="submit" className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-bold text-white hover:bg-blue-800">
+            Tambah vendor / agent
+          </button>
         </form>
-        {vendors.length === 0 ? <EmptyState>Belum ada vendor/agent.</EmptyState> : (
+        {vendors.length === 0 ? <EmptyState>Belum ada data vendor / agent.</EmptyState> : (
           <div className="mt-4 space-y-2">{vendors.map((vendor) => (
-            <div key={vendor.id} className="rounded-lg border p-3 text-xs">
+            <div key={vendor.id} className="rounded-xl border border-slate-200 p-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span><strong>{vendor.name}</strong> · {vendor.type} · {vendor.contact || 'Kontak belum diisi'}</span>
+                <div className="space-y-0.5">
+                  <p className="font-bold text-slate-900">
+                    {vendor.name}
+                    {vendor.country ? <span className="ml-2 rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">{vendor.country}</span> : null}
+                  </p>
+                  <p className="text-slate-600">
+                    PIC: <strong>{vendor.picName || '—'}</strong> · Email: {vendor.email || '—'} · No. HP: {vendor.phone || vendor.contact || '—'}
+                  </p>
+                </div>
                 <div className="flex gap-1.5">
                   <button
                     type="button"
@@ -2114,7 +2730,13 @@ export const WorkflowWorkspace: React.FC = () => {
                         setEditingVendorId(null);
                       } else {
                         setEditingVendorId(vendor.id);
-                        setVendorEditForm({ name: vendor.name, type: vendor.type, contact: vendor.contact });
+                        setVendorEditForm({
+                          picName: vendor.picName || '',
+                          name: vendor.name || '',
+                          country: vendor.country || '',
+                          email: vendor.email || '',
+                          phone: vendor.phone || vendor.contact || '',
+                        });
                       }
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-50"
@@ -2138,70 +2760,112 @@ export const WorkflowWorkspace: React.FC = () => {
                       setEditingVendorId(null);
                     }
                   }}
-                  className="mt-3 grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-4"
+                  className="mt-3 grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-2 lg:grid-cols-3"
                 >
-                  <input required placeholder="Nama vendor/agent" value={vendorEditForm.name} onChange={(e) => setVendorEditForm({ ...vendorEditForm, name: e.target.value })} className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
-                  <input required placeholder="Jenis layanan" value={vendorEditForm.type} onChange={(e) => setVendorEditForm({ ...vendorEditForm, type: e.target.value })} className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
-                  <input placeholder="Kontak" value={vendorEditForm.contact} onChange={(e) => setVendorEditForm({ ...vendorEditForm, contact: e.target.value })} className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
-                  <button type="submit" className="rounded-lg bg-blue-700 px-3 py-1.5 font-bold text-white hover:bg-blue-800">Simpan</button>
+                  <input required placeholder="Nama PIC" value={vendorEditForm.picName} onChange={(e) => setVendorEditForm({ ...vendorEditForm, picName: e.target.value })} className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
+                  <input required placeholder="Nama PT / Perusahaan" value={vendorEditForm.name} onChange={(e) => setVendorEditForm({ ...vendorEditForm, name: e.target.value })} className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
+                  <input required placeholder="Negara" value={vendorEditForm.country} onChange={(e) => setVendorEditForm({ ...vendorEditForm, country: e.target.value })} className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
+                  <input required type="email" placeholder="Email" value={vendorEditForm.email} onChange={(e) => setVendorEditForm({ ...vendorEditForm, email: e.target.value })} className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
+                  <input required type="tel" placeholder="No. HP" value={vendorEditForm.phone} onChange={(e) => setVendorEditForm({ ...vendorEditForm, phone: e.target.value })} className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
+                  <button type="submit" className="rounded-lg bg-blue-700 px-3 py-1.5 font-bold text-white hover:bg-blue-800">Simpan perubahan</button>
                 </form>
               )}
             </div>
           ))}</div>
         )}
       </Panel>
-      <Panel title="Biaya dasar vendor untuk rekonsiliasi">
-        {vendors.length === 0 ? <EmptyState>Tambahkan vendor sebelum mencatat invoice vendor.</EmptyState> : (
-          <form onSubmit={handleAddVendorBill} className="grid gap-3 md:grid-cols-2">
-            <select required value={vendorBillForm.vendorId} onChange={(event) => setVendorBillForm({ ...vendorBillForm, vendorId: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
-              <option value="">Pilih vendor</option>{vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
-            </select>
-            <select required value={vendorBillForm.jobId} onChange={(event) => setVendorBillForm({ ...vendorBillForm, jobId: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
-              <option value="">Pilih Job Order</option>{jobs.map((job) => <option key={job.id} value={job.id}>{job.jobNo} · {job.customerName}</option>)}
-            </select>
-            <input required placeholder="Nomor invoice vendor" value={vendorBillForm.invoiceNumber} onChange={(event) => setVendorBillForm({ ...vendorBillForm, invoiceNumber: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            <input required min="1" type="number" placeholder="Nominal (Rp)" value={vendorBillForm.amount || ''} onChange={(event) => setVendorBillForm({ ...vendorBillForm, amount: Number(event.target.value) })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            <button type="submit" className="w-fit rounded-lg bg-blue-700 px-3 py-2 text-sm font-bold text-white">Catat biaya vendor</button>
-          </form>
-        )}
-        <div className="mt-4 border-t border-slate-100 pt-4">
-          <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Riwayat biaya vendor</h3>
-          {vendorBills.length === 0
-            ? <p className="text-xs text-slate-500">Belum ada riwayat biaya vendor.</p>
-            : <div className="space-y-2">{vendorBills.map((bill) => (
-              <div key={bill.id} className="flex flex-wrap justify-between gap-2 rounded-lg border p-3 text-xs">
-                <span><strong>{bill.vendorName}</strong> · {bill.invoiceNumber} · {bill.jobNumber}</span>
-                <span>{currency(bill.amount)} · {bill.reconciled ? 'Sudah direkonsiliasi' : 'Belum direkonsiliasi'}</span>
-              </div>
-            ))}</div>}
-        </div>
-      </Panel>
     </div>
   );
 
-  const renderFieldTasks = () => (
+  const renderFieldTasks = () => {
+    const todayIso = getLocalDateString();
+    return (
     <div className="space-y-5">
-      <Panel title="Task lapangan">
-        <form onSubmit={handleAddFieldTask} className="grid gap-3 md:grid-cols-4">
-          <select required value={fieldTaskForm.jobId} onChange={(event) => setFieldTaskForm({ ...fieldTaskForm, jobId: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
-            <option value="">Pilih Job Order</option>{jobs.filter((job) => job.workflowStage === 'exim_work').map((job) => <option key={job.id} value={job.id}>{job.jobNo} · {job.customerName}</option>)}
-          </select>
-          <input required placeholder="Deskripsi task lapangan" value={fieldTaskForm.description} onChange={(event) => setFieldTaskForm({ ...fieldTaskForm, description: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-          <input required type="tel" placeholder="Nomor HP" value={fieldTaskForm.phone} onChange={(event) => setFieldTaskForm({ ...fieldTaskForm, phone: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-          <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-bold text-white">Tambah task</button>
+      <Panel title="Task lapangan" subtitle="Tetapkan PIC ops lapangan, deskripsi tugas, serta batas waktu (due date).">
+        <form onSubmit={handleAddFieldTask} className="grid gap-3 md:grid-cols-2 lg:grid-cols-5 lg:items-end">
+          <label className="block space-y-1 text-xs font-semibold text-slate-700">
+            Job Order
+            <select required value={fieldTaskForm.jobId} onChange={(event) => setFieldTaskForm({ ...fieldTaskForm, jobId: event.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal">
+              <option value="">Pilih Job Order</option>{jobs.filter((job) => job.workflowStage === 'exim_work').map((job) => <option key={job.id} value={job.id}>{job.jobNo} · {job.customerName}</option>)}
+            </select>
+          </label>
+          <label className="block space-y-1 text-xs font-semibold text-slate-700">
+            Deskripsi task lapangan
+            <input required placeholder="Deskripsi task lapangan" value={fieldTaskForm.description} onChange={(event) => setFieldTaskForm({ ...fieldTaskForm, description: event.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+          </label>
+          <div className="space-y-1.5">
+            <label className="block space-y-1 text-xs font-semibold text-slate-700">
+              Nama Ops
+              <select
+                required
+                value={fieldTaskForm.opsSelection}
+                onChange={(event) => setFieldTaskForm({
+                  ...fieldTaskForm,
+                  opsSelection: event.target.value,
+                  customOpsName: event.target.value === 'other' ? fieldTaskForm.customOpsName : '',
+                })}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+              >
+                <option value="">Pilih Nama Ops</option>
+                <option value="Agus">Agus</option>
+                <option value="Yanto">Yanto</option>
+                <option value="other">Lainnya</option>
+              </select>
+            </label>
+            {fieldTaskForm.opsSelection === 'other' && (
+              <input
+                required
+                placeholder="Ketik nama ops baru..."
+                value={fieldTaskForm.customOpsName}
+                onChange={(event) => setFieldTaskForm({ ...fieldTaskForm, customOpsName: event.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"
+              />
+            )}
+          </div>
+          <label className="block space-y-1 text-xs font-semibold text-slate-700">
+            Due Date
+            <input
+              required
+              type="date"
+              value={fieldTaskForm.dueDate}
+              onChange={(event) => setFieldTaskForm({ ...fieldTaskForm, dueDate: event.target.value })}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+            />
+          </label>
+          <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2.5 text-sm font-bold text-white hover:bg-blue-800">Tambah task</button>
         </form>
         <div className="mt-4 space-y-2">
           {fieldTasks.length === 0 && <EmptyState>Belum ada task lapangan.</EmptyState>}
-          {fieldTasks.map((task) => (
-            <div key={task.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-xs">
-              <span><strong>{task.jobNumber}</strong> · {task.description} · {task.phone || 'Nomor HP belum diisi'} · {task.completed ? 'Selesai' : 'Berjalan'}</span>
-              {!task.completed && <button onClick={() => runAction(() => completeFieldTask(task.id))} className="rounded bg-emerald-700 px-3 py-1.5 font-bold text-white">Selesaikan</button>}
-            </div>
-          ))}
+          {fieldTasks.map((task) => {
+            const isOverdue = Boolean(!task.completed && task.dueDate && task.dueDate < todayIso);
+            const createdLabel = task.createdAt ? formatReportDate(parseReportDate(task.createdAt)) : '—';
+            const dueLabel = task.dueDate ? formatReportDate(parseReportDate(task.dueDate)) : '—';
+            return (
+              <div key={task.id} className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs ${isOverdue ? 'border-red-200 bg-red-50/40' : 'border-slate-200'}`}>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-900">{task.jobNumber}</span>
+                    <span>· {task.description}</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${task.completed ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'}`}>
+                      {task.completed ? 'Selesai' : 'Berjalan'}
+                    </span>
+                    {isOverdue && (
+                      <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">Lewat Due Date</span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Ops: <strong className="text-slate-700">{task.opsName || task.phone || 'Belum diisi'}</strong> · Tgl dibuat: <strong className="text-slate-700">{createdLabel}</strong> · Due date: <strong className={isOverdue ? 'text-red-700' : 'text-slate-700'}>{dueLabel}</strong>
+                  </p>
+                </div>
+                {!task.completed && <button onClick={() => runAction(() => completeFieldTask(task.id))} className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800">Selesaikan</button>}
+              </div>
+            );
+          })}
         </div>
       </Panel>
     </div>
-  );
+    );
+  };
 
   const renderCustomsDocuments = () => (
     <Panel title="Daftar dokumen pabean" subtitle="Nama dokumen dan status ditampilkan sebagai teks; tidak perlu mengunggah file di halaman ini.">
@@ -2926,17 +3590,23 @@ export const WorkflowWorkspace: React.FC = () => {
       if (salesPnlPeriod && reportPeriodForDate(date) !== salesPnlPeriod) return [];
       return [{ customer, salesPerson }];
     });
-    const salesPerformanceRows = salesTeamMembers.map((salesPerson) => {
-      const ownedCustomers = customerAcquisitions
-        .filter((item) => item.salesPerson === salesPerson)
-        .map((item) => item.customer);
-      const ownedJobs = periodJobs.filter((job) => {
-        const quotationSalesPerson = normalizeSalesPerson(quotationsById.get(job.quotationId || '')?.salesPic);
-        const customerSalesPerson = normalizeSalesPerson(customersById.get(job.customerId || '')?.salesPic);
-        return (quotationSalesPerson || customerSalesPerson) === salesPerson;
+    const salesPerformanceRows = salesTeamMembers
+      .filter((salesPerson) => salesPnlSalesFilter === 'all' || salesPerson === salesPnlSalesFilter)
+      .map((salesPerson) => {
+        const ownedCustomers = customerAcquisitions
+          .filter((item) => item.salesPerson === salesPerson)
+          .filter((item) => salesPnlCustomerFilter === 'all'
+            || (item.customer.id || item.customer.companyName) === salesPnlCustomerFilter)
+          .map((item) => item.customer);
+        const ownedJobs = periodJobs.filter((job) => {
+          const quotationSalesPerson = normalizeSalesPerson(quotationsById.get(job.quotationId || '')?.salesPic);
+          const customerSalesPerson = normalizeSalesPerson(customersById.get(job.customerId || '')?.salesPic);
+          const jobCustomer = job.customerId || job.customerName;
+          return (quotationSalesPerson || customerSalesPerson) === salesPerson
+            && (salesPnlCustomerFilter === 'all' || jobCustomer === salesPnlCustomerFilter);
+        });
+        return { salesPerson, customers: ownedCustomers, jobs: ownedJobs };
       });
-      return { salesPerson, customers: ownedCustomers, jobs: ownedJobs };
-    });
     const reportRows = periodJobs.map((job) => {
       const jobBills = vendorBills.filter((bill) => bill.jobNumber === job.jobNo);
       const actualCost = jobBills.length > 0;
@@ -2952,8 +3622,8 @@ export const WorkflowWorkspace: React.FC = () => {
 
       return {
         job,
-        salesPic: quotationsById.get(job.quotationId || '')?.salesPic
-          || customersById.get(job.customerId || '')?.salesPic
+        salesPic: normalizeSalesPerson(quotationsById.get(job.quotationId || '')?.salesPic)
+          || normalizeSalesPerson(customersById.get(job.customerId || '')?.salesPic)
           || 'Belum dicatat',
         revenue,
         cost,
@@ -2967,11 +3637,22 @@ export const WorkflowWorkspace: React.FC = () => {
           : 'Belum diterbitkan',
       };
     });
+    const customerFilterOptions = Array.from(new Map(
+      periodJobs.map((job) => [job.customerId || job.customerName, job.customerName]),
+    ).entries()).sort((left, right) => left[1].localeCompare(right[1], 'id'));
+    const salesFilterOptions = Array.from(new Set(reportRows.map((row) => row.salesPic)))
+      .sort((left, right) => left.localeCompare(right, 'id'));
+    const selectedCustomerName = customerFilterOptions.find(([customerId]) => (
+      customerId === salesPnlCustomerFilter
+    ))?.[1];
     const searchTerm = salesPnlSearch.trim().toLowerCase();
     const filteredRows = reportRows.filter((row) => {
       const matchesMargin = salesPnlMarginFilter === 'all'
         || (salesPnlMarginFilter === 'profit' && row.margin > 0)
         || (salesPnlMarginFilter === 'loss' && row.margin < 0);
+      const matchesCustomer = salesPnlCustomerFilter === 'all'
+        || (row.job.customerId || row.job.customerName) === salesPnlCustomerFilter;
+      const matchesSales = salesPnlSalesFilter === 'all' || row.salesPic === salesPnlSalesFilter;
       const matchesSearch = !searchTerm || [
         row.job.jobNo,
         row.job.customerName,
@@ -2980,7 +3661,7 @@ export const WorkflowWorkspace: React.FC = () => {
         row.job.destination,
         row.salesPic,
       ].some((value) => String(value ?? '').toLowerCase().includes(searchTerm));
-      return matchesMargin && matchesSearch;
+      return matchesMargin && matchesCustomer && matchesSales && matchesSearch;
     });
     const totalRevenue = filteredRows.reduce((sum, row) => sum + row.revenue, 0);
     const totalCost = filteredRows.reduce((sum, row) => sum + row.cost, 0);
@@ -2988,6 +3669,11 @@ export const WorkflowWorkspace: React.FC = () => {
     const marginPercent = totalRevenue === 0 ? 0 : (totalMargin / totalRevenue) * 100;
     const completedJobCount = filteredRows.filter((row) => isJobDone(row.job)).length;
     const periodLabel = salesPnlPeriod ? formatReportPeriod(salesPnlPeriod) : 'Semua Periode';
+    const reportScopeLabel = [
+      periodLabel,
+      selectedCustomerName,
+      salesPnlSalesFilter === 'all' ? '' : salesPnlSalesFilter,
+    ].filter(Boolean).join(' · ');
     const formatPercent = (value: number) => `${value.toLocaleString('id-ID', {
       minimumFractionDigits: 1,
       maximumFractionDigits: 1,
@@ -3014,8 +3700,8 @@ export const WorkflowWorkspace: React.FC = () => {
 
     return (
       <div className="space-y-5">
-        <Panel title="Filter Periode & Pencarian" subtitle="Pilih bulan dan tahun untuk meninjau performa per Job Order.">
-          <div className="grid gap-3 lg:grid-cols-[minmax(180px,0.8fr)_minmax(200px,0.8fr)_minmax(240px,1.4fr)_auto] lg:items-end">
+        <Panel title="Filter Periode, Customer & Sales" subtitle="Pilih periode dan gunakan filter customer atau sales untuk menyaring laporan Job Order.">
+          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 2xl:items-start">
             <label className="text-xs font-semibold text-slate-700">
               Tanggal laporan
               <input
@@ -3039,6 +3725,32 @@ export const WorkflowWorkspace: React.FC = () => {
               </select>
             </label>
             <label className="text-xs font-semibold text-slate-700">
+              Customer
+              <select
+                value={salesPnlCustomerFilter}
+                onChange={(event) => setSalesPnlCustomerFilter(event.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+              >
+                <option value="all">Semua Customer</option>
+                {customerFilterOptions.map(([customerId, customerName]) => (
+                  <option key={customerId} value={customerId}>{customerName}</option>
+                ))}
+              </select>
+            </label>
+            <label className="text-xs font-semibold text-slate-700">
+              Sales
+              <select
+                value={salesPnlSalesFilter}
+                onChange={(event) => setSalesPnlSalesFilter(event.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+              >
+                <option value="all">Semua Sales</option>
+                {salesFilterOptions.map((salesPerson) => (
+                  <option key={salesPerson} value={salesPerson}>{salesPerson}</option>
+                ))}
+              </select>
+            </label>
+            <label className="text-xs font-semibold text-slate-700">
               Cari Job / Customer
               <span className="relative mt-1 block">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -3050,7 +3762,12 @@ export const WorkflowWorkspace: React.FC = () => {
                 />
               </span>
             </label>
-            <div className="flex flex-wrap gap-2">
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+            <span className="text-[11px] font-medium text-slate-500">
+              Menampilkan <strong className="text-slate-700">{filteredRows.length}</strong> Job Order · {reportScopeLabel}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={filteredRows.length === 0}
@@ -3059,16 +3776,17 @@ export const WorkflowWorkspace: React.FC = () => {
                   ['Job Number', 'Sales PIC', 'Customer', 'Layanan / Rute', 'Revenue (Rp)', 'Cost (Rp)', 'Status Cost', 'Margin (Rp)', 'Margin (%)', 'Status Invoice'],
                   exportRows,
                 )}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-gradient-to-r from-emerald-50 to-teal-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700 shadow-sm transition-all hover:-translate-y-0.5 hover:border-emerald-300 hover:from-emerald-100 hover:to-teal-100 hover:shadow active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0"
               >
-                <Download className="h-3.5 w-3.5" /> Export CSV
+                <Download className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Export CSV</span>
               </button>
               <button
                 type="button"
                 disabled={filteredRows.length === 0}
                 onClick={() => printDocument(
                   'Laporan Margin & PNL',
-                  periodLabel,
+                  reportScopeLabel,
                   [
                     { label: 'Total Job Selesai', value: `${completedJobCount} Job` },
                     { label: 'Total Revenue', value: currency(totalRevenue) },
@@ -3080,15 +3798,16 @@ export const WorkflowWorkspace: React.FC = () => {
                     rows: exportRows.map((row) => row.map(String)),
                   },
                 )}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-[11px] font-bold text-white shadow-sm shadow-blue-700/20 transition-all hover:-translate-y-0.5 hover:bg-blue-800 hover:shadow active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0"
               >
-                <Printer className="h-3.5 w-3.5" /> Cetak Laporan
+                <Printer className="h-3.5 w-3.5" />
+                <span>Cetak Laporan</span>
               </button>
             </div>
           </div>
         </Panel>
 
-        <Panel title="Customer & Job per Sales" subtitle={`${periodLabel} · ringkasan baca-saja berdasarkan Sales PIC`}>
+        <Panel title="Customer & Job per Sales" subtitle={`${reportScopeLabel} · ringkasan baca-saja berdasarkan Sales PIC`}>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] text-left text-xs">
               <thead>
@@ -3149,9 +3868,9 @@ export const WorkflowWorkspace: React.FC = () => {
           </article>
         </section>
 
-        <Panel title="Rincian Margin per Job" subtitle={`${filteredRows.length} Job · Periode ${periodLabel}`}>
+        <Panel title="Rincian Margin per Job" subtitle={`${filteredRows.length} Job · ${reportScopeLabel}`}>
           {filteredRows.length === 0 ? (
-            <EmptyState>Tidak ada Job Order yang cocok dengan periode, status margin, atau pencarian.</EmptyState>
+            <EmptyState>Tidak ada Job Order yang cocok dengan filter periode, status margin, customer, sales, atau pencarian.</EmptyState>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[1100px] text-left text-xs">
@@ -3259,9 +3978,10 @@ export const WorkflowWorkspace: React.FC = () => {
                 ];
               }),
             )}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-gradient-to-r from-emerald-50 to-teal-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700 shadow-sm transition-all hover:-translate-y-0.5 hover:border-emerald-300 hover:from-emerald-100 hover:to-teal-100 hover:shadow active:translate-y-0"
           >
-            <Download className="h-3.5 w-3.5" /> Export Margin CSV
+            <Download className="h-3.5 w-3.5 text-emerald-600" />
+            <span>Export Margin CSV</span>
           </button>
         )}
       </div>
@@ -3605,13 +4325,18 @@ export const WorkflowWorkspace: React.FC = () => {
     reconciliation: renderReconciliation,
   };
   const pageContent = <RolePageContent role={role} activeTab={activeTab} views={pageViews} />;
+  const quotationConfirmationCustomer = quotationForm.customerId === 'other'
+    ? quotationForm.manualCustomerName
+    : customers.find((customer) => customer.id === quotationForm.customerId)?.companyName || 'customer terpilih';
+  const quotationWillGoToCustomer = quotationForm.customerId === 'other'
+    || quotationForm.customerType === 'incidental';
 
   return (
     <DashboardLayout
       activeTab={activeTab}
       setActiveTab={setActiveTab}
       breadcrumb={['PT Hopelmar MIS', activeLabel]}
-      onNewQuotation={role === 'sales_marketing' && activeTab !== 'dashboard' ? () => setActiveTab('quotations') : undefined}
+      onNewQuotation={(role === 'sales_marketing' || role === 'sales_support') && activeTab !== 'dashboard' ? () => setActiveTab('quotations') : undefined}
       onNavigateHome={() => setActiveTab('dashboard')}
       notifications={workspaceNotifications}
       onSelectNotification={(notification) => setActiveTab(notification.tab)}
@@ -3642,6 +4367,50 @@ export const WorkflowWorkspace: React.FC = () => {
       {successMessage && !selectedJobDetail && <p role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">{successMessage}</p>}
       {!user && <p role="alert" className="mb-4 text-xs text-red-700">Sesi pengguna tidak tersedia.</p>}
       {pageContent}
+
+      <Modal
+        isOpen={quotationConfirmationOpen}
+        onClose={() => setQuotationConfirmationOpen(false)}
+        title="Konfirmasi Pengiriman Quotation"
+        maxWidth="md"
+        animated
+      >
+        <div className="space-y-5">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700">
+              <FileText className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="font-bold text-slate-900">Yakin ingin membuat dan mengirim quotation ini?</p>
+              <p className="mt-1 text-sm leading-relaxed text-slate-600">
+                Quotation untuk <strong className="text-slate-800">{quotationConfirmationCustomer}</strong> akan dikirim untuk diproses.
+              </p>
+            </div>
+          </div>
+          <div className="rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm leading-relaxed text-blue-900">
+            {quotationWillGoToCustomer
+              ? 'Quotation insidental akan dikirim ke customer untuk disetujui atau direvisi.'
+              : 'Quotation akan diteruskan ke tim Sales Support untuk diproses menjadi Job Order.'}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setQuotationConfirmationOpen(false)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={confirmCreateQuotation}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              Ya, Buat &amp; Kirim
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       <Modal
         isOpen={Boolean(deletingVendorId)}
@@ -3762,9 +4531,10 @@ export const WorkflowWorkspace: React.FC = () => {
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Vessel / Flight</span><strong className="text-slate-800">{job.vesselOrFlight || '—'}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">No. Kontainer</span><strong className="text-slate-800">{job.containerNo || '—'}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">BL / AWB</span><strong className="text-slate-800">{job.blNumber || '—'}</strong></div>
+                  <div className="flex justify-between gap-2"><span className="text-slate-500">No. Aju PIB</span><strong className="text-slate-800">{job.pibAjuNo || '—'}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Incoterm</span><strong className="text-slate-800">{job.incoterm || 'Belum ditentukan'}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">ETD / ETA</span><strong className="text-slate-800">{job.etd || '—'} / {job.eta || '—'}</strong></div>
-                  <div className="flex justify-between gap-2"><span className="text-slate-500">Posisi Barang</span><strong className="capitalize text-slate-800">{(job.status || 'draft').replace(/_/g, ' ')}</strong></div>
+                  <div className="flex justify-between gap-2"><span className="text-slate-500">Posisi Barang</span><strong className="text-slate-800">{shipmentStatusLabels[job.status] || (job.status || 'draft').replace(/_/g, ' ')}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Quotation</span><strong className="text-slate-800">{quotation ? `${quotation.quotationNo} (${quotationStageLabels[quotation.workflowStage]})` : job.quotationStatus || '—'}</strong></div>
                   {job.trackingUrl && (
                     <div className="flex justify-between gap-2 pt-1">
@@ -3783,6 +4553,9 @@ export const WorkflowWorkspace: React.FC = () => {
                   <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Ringkasan Keuangan & Invoice</p>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Selling Price</span><strong className="text-slate-800">{currency(job.sellingPrice)}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Biaya Tambahan</span><strong className="text-slate-800">{currency(job.additionalCost)}</strong></div>
+                  {job.additionalCostDescription && (
+                    <div className="flex justify-between gap-2"><span className="text-slate-500">Ket. Biaya Tambahan</span><strong className="text-right text-slate-700">{job.additionalCostDescription}</strong></div>
+                  )}
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Debit Note ({jobDebits.length})</span><strong className="text-slate-800">{currency(totalDebit)}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Estimasi Cost</span><strong className="text-slate-800">{currency(job.costingTotal)}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Tagihan Vendor ({jobBills.length})</span><strong className="text-slate-800">{currency(totalActualVendor)}</strong></div>
@@ -3922,6 +4695,15 @@ export const WorkflowWorkspace: React.FC = () => {
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
             </label>
+            <label className="block space-y-1 font-semibold text-slate-700 sm:col-span-2">
+              No. Aju PIB
+              <input
+                value={shipmentForm.pibAjuNo}
+                onChange={(e) => setShipmentForm({ ...shipmentForm, pibAjuNo: e.target.value })}
+                placeholder="Ketik nomor pengajuan (Aju) PIB secara manual..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
             <label className="block space-y-1 font-semibold text-slate-700">
               Asal (POL)
               <input
@@ -3943,19 +4725,19 @@ export const WorkflowWorkspace: React.FC = () => {
             <label className="block space-y-1 font-semibold text-slate-700">
               Tanggal Berangkat (ETD)
               <input
+                type="date"
                 value={shipmentForm.etd}
                 onChange={(e) => setShipmentForm({ ...shipmentForm, etd: e.target.value })}
-                placeholder="Misal: 02 Des 2026"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
               />
             </label>
             <label className="block space-y-1 font-semibold text-slate-700">
               Perkiraan Tiba (ETA)
               <input
+                type="date"
                 value={shipmentForm.eta}
                 onChange={(e) => setShipmentForm({ ...shipmentForm, eta: e.target.value })}
-                placeholder="Misal: 10 Des 2026"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
               />
             </label>
           </div>
@@ -3969,6 +4751,7 @@ export const WorkflowWorkspace: React.FC = () => {
               <option value="draft">Persiapan / Draft</option>
               <option value="booking_confirmed">Booking Dikonfirmasi</option>
               <option value="in_transit">Dalam Perjalanan (In Transit)</option>
+              <option value="pending_customs">Pending Pabean</option>
               <option value="customs_clearance">Proses Bea Cukai (Customs)</option>
               <option value="delivered">Sudah Tiba / Terkirim (Delivered)</option>
             </select>
@@ -4024,7 +4807,8 @@ export const WorkflowWorkspace: React.FC = () => {
           const customer = customers.find((item) => item.id === quotationToIssue.customerId);
           const margin = quotationToIssue.totalSellingEst - quotationToIssue.totalCostEst;
           const legalityReady = quotationToIssue.customerType !== 'incidental' || customer?.npwpVerified === true;
-          const canIssue = Boolean(customer) && legalityReady && (margin >= 0 || negativeMarginApproved);
+          const jobNoParts = getNextJobNumberParts(jobs, jobNumberPrefix);
+          const canIssue = Boolean(customer) && legalityReady && Boolean(jobNoParts.fullNumber) && (margin >= 0 || negativeMarginApproved);
           const hasOrigin = hasMeaningfulValue(quotationToIssue.origin);
           const hasDestination = hasMeaningfulValue(quotationToIssue.destination);
           const route = hasOrigin || hasDestination
@@ -4033,10 +4817,35 @@ export const WorkflowWorkspace: React.FC = () => {
 
           return (
             <form onSubmit={handleConfirmJobIssue} className="space-y-4 text-xs">
-              <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
-                <p className="text-[10px] font-bold uppercase tracking-wide text-blue-700">Nomor Job yang akan diterbitkan</p>
-                <p className="mt-1 font-mono text-2xl font-black text-blue-950">{pendingJobNumber}</p>
-                <p className="mt-1 text-[10px] text-blue-800">Nomor ini akan digunakan pada Job Order perusahaan.</p>
+              <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-blue-700">Template Nomor Job Order</p>
+                  <p className="mt-0.5 text-[11px] text-blue-800">Ketik kode awalan secara manual di bagian depan; angka urutan di belakang akan otomatis dibuat sistem.</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="min-w-[180px] flex-1 space-y-1 font-semibold text-blue-900">
+                    <span className="text-[10px] uppercase tracking-wide">Bagian Depan (Manual)</span>
+                    <input
+                      required
+                      value={jobNumberPrefix}
+                      onChange={(event) => setJobNumberPrefix(event.target.value.toUpperCase())}
+                      placeholder={`Contoh: HPL-${new Date().getFullYear()} atau JKT`}
+                      className="w-full rounded-lg border border-blue-300 bg-white px-3 py-2 font-mono text-sm font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+                    />
+                  </label>
+                  <div className="space-y-1">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wide text-blue-900">Angka Belakang (Otomatis)</span>
+                    <div className="rounded-lg border border-blue-200 bg-white/80 px-3 py-2 font-mono text-sm font-black text-blue-800">
+                      -{jobNoParts.sequence}
+                    </div>
+                  </div>
+                </div>
+                <div className="border-t border-blue-200/80 pt-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-blue-700">Pratinjau Nomor Job Final:</span>
+                  <p className="mt-0.5 font-mono text-xl font-black text-blue-950">
+                    {jobNoParts.fullNumber || 'Isi kode depan terlebih dahulu'}
+                  </p>
+                </div>
               </div>
 
               <div className="grid gap-3 rounded-xl border border-slate-200 p-4 sm:grid-cols-2">
@@ -4132,7 +4941,7 @@ export const WorkflowWorkspace: React.FC = () => {
                   disabled={!canIssue}
                   className="rounded-lg bg-blue-700 px-4 py-2 font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
                 >
-                  Terbitkan {pendingJobNumber}
+                  Terbitkan {jobNoParts.fullNumber || 'Job Number'}
                 </button>
               </div>
             </form>

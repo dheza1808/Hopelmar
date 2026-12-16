@@ -98,6 +98,7 @@ export type JobStatus =
   | 'booking_confirmed'
   | 'in_transit'
   | 'customs_clearance'
+  | 'pending_customs'
   | 'delivered';
 
 export interface Job extends AssignedJob {
@@ -122,7 +123,9 @@ export interface Job extends AssignedJob {
   documentsComplete: boolean;
   customsDocumentNotes?: string;
   additionalCost: number;
+  additionalCostDescription?: string;
   carrierName?: string;
+  pibAjuNo?: string;
   trackingUrl?: string;
   shipmentNote?: string;
 }
@@ -210,18 +213,38 @@ export interface Quotation {
 export interface QuotationRateLine {
   description: string;
   currency: string;
-  rate20ft: number | null;
-  rate40ft: number | null;
-  rateLcl: number | null;
+  rate20ft: number | string | null;
+  rate40ft: number | string | null;
+  rateLcl: number | string | null;
   rateOthers: string;
+  additionalRates?: Record<string, string | number | null>;
   uom: string;
   remarks: string;
+}
+
+export type QuotationRateField =
+  | 'description'
+  | 'currency'
+  | 'rate20ft'
+  | 'rate40ft'
+  | 'rateLcl'
+  | 'rateOthers'
+  | 'uom'
+  | 'remarks';
+
+export interface QuotationRateColumn {
+  id: string;
+  label: string;
+  field?: QuotationRateField;
 }
 
 export interface QuotationRateSections {
   oceanFreight: QuotationRateLine[];
   exw: QuotationRateLine[];
   oceanImportHandling: QuotationRateLine[];
+  freightType?: 'ocean' | 'air';
+  columns?: Partial<Record<'oceanFreight' | 'exw' | 'oceanImportHandling', QuotationRateColumn[]>>;
+  additionalColumns?: Partial<Record<'oceanFreight' | 'exw' | 'oceanImportHandling', QuotationRateColumn[]>>;
 }
 
 export interface QuotationLineItem {
@@ -265,8 +288,12 @@ export interface PnlReport {
 export interface Vendor {
   id: string;
   name: string;
-  type: string;
-  contact: string;
+  picName?: string;
+  country?: string;
+  email?: string;
+  phone?: string;
+  type?: string;
+  contact?: string;
 }
 
 export interface VendorBill {
@@ -284,7 +311,10 @@ export interface FieldTask {
   jobId: string;
   jobNumber: string;
   description: string;
+  opsName?: string;
   phone?: string;
+  createdAt?: string;
+  dueDate?: string;
   completed: boolean;
 }
 

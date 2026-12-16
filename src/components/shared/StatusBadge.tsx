@@ -17,6 +17,8 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status }) => {
         return 'bg-amber-50 text-amber-700 border-amber-200 animate-pulse';
       case 'customs_clearance':
         return 'bg-purple-50 text-purple-700 border-purple-200';
+      case 'pending_customs':
+        return 'bg-orange-50 text-orange-700 border-orange-200';
       case 'delivered':
       case 'completed':
       case 'verified':

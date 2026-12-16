@@ -1,5 +1,6 @@
 import hopelmarLogo from '../../assets/hopelmar-logo.jpeg';
-import type { CustomerAccount, Job, PnlReport, Quotation, QuotationRateLine } from '../types';
+import type { CustomerAccount, Job, PnlReport, Quotation, QuotationRateColumn, QuotationRateLine } from '../types';
+import { getQuotationRateColumns } from './quotationRateColumns';
 
 export interface PrintDocumentRow {
   label: string;
@@ -76,33 +77,39 @@ const getPrintColumnWidths = (headers: string[]) => {
 const renderQuotationRateTable = (
   title: string,
   lines: QuotationRateLine[],
-  rateColumns: Array<{ field: 'rate20ft' | 'rate40ft' | 'rateLcl' | 'rateOthers'; label: string }>,
+  rateColumns: QuotationRateColumn[],
 ) => {
-  const headers = rateColumns.map((column) => `<th>${escapeHtml(column.label)}</th>`).join('');
+  const headers = rateColumns.length
+    ? rateColumns.map((column) => `<th>${escapeHtml(column.label)}</th>`).join('')
+    : '<th></th>';
   const rows = lines.map((line) => {
-    const rates = rateColumns.map(({ field }) => {
-      const value = field === 'rateOthers'
-        ? line.rateOthers
-        : line[field] === null ? '' : line[field]?.toLocaleString('id-ID');
-      return `<td${field === 'rateOthers' ? '' : ' class="number"'}>${escapeHtml(value || '')}</td>`;
+    const cells = rateColumns.map((column) => {
+      const cell = column.field
+        ? line[column.field]
+        : line.additionalRates?.[column.id];
+      const value = typeof cell === 'number' ? cell.toLocaleString('id-ID') : cell || '';
+      return `<td${column.field?.startsWith('rate') ? ' class="number"' : ''}>${escapeHtml(String(value))}</td>`;
     }).join('');
     return `<tr>
-      <td>${escapeHtml(line.description)}</td>
-      <td>${escapeHtml(line.currency)}</td>
-      ${rates}
-      <td>${escapeHtml(line.uom)}</td>
-      <td>${escapeHtml(line.remarks)}</td>
+      ${cells || '<td></td>'}
     </tr>`;
   }).join('');
-  const columnCount = rateColumns.length + 4;
-  const rateWidth = rateColumns.length >= 4 ? 8 : rateColumns.length === 3 ? 10 : 12;
-  const widths = [28, 8, ...rateColumns.map(() => rateWidth), 8];
-  widths.push(100 - widths.reduce((sum, width) => sum + width, 0));
+  const columnCount = Math.max(1, rateColumns.length);
+  const weights = rateColumns.map((column) => (
+    column.field === 'description' ? 2.5
+      : column.field === 'remarks' ? 1.8
+        : column.field === 'currency' ? 1.2
+          : 1
+  ));
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  const widths = weights.length
+    ? weights.map((weight) => (weight / totalWeight) * 100)
+    : [100];
   return `<table class="charges rate-table">
     <colgroup>${widths.map((width) => `<col style="width:${width}%">`).join('')}</colgroup>
     <thead>
       <tr><th colspan="${columnCount}" class="section-title">${escapeHtml(title)}</th></tr>
-      <tr><th>Description</th><th>Currency</th>${headers}<th>UOM</th><th>Remarks</th></tr>
+      <tr>${headers}</tr>
     </thead>
     <tbody>${rows}</tbody>
   </table>`;
@@ -136,21 +143,21 @@ export const printQuotationDocument = (quotation: Quotation, customer?: Customer
   );
   const pricingContent = quotation.rateSections
     ? [
-        renderQuotationRateTable('OCEAN FREIGHT', quotation.rateSections.oceanFreight, [
-          { field: 'rate20ft', label: "20'" },
-          { field: 'rate40ft', label: "40'" },
-          { field: 'rateLcl', label: 'LCL' },
-        ]),
-        renderQuotationRateTable(`EXW · POL: ${quotation.origin}`, quotation.rateSections.exw, [
-          { field: 'rate20ft', label: "20'" },
-          { field: 'rate40ft', label: "40'" },
-        ]),
-        renderQuotationRateTable('OCEAN IMPORT HANDLING CHARGES', quotation.rateSections.oceanImportHandling, [
-          { field: 'rateLcl', label: 'LCL' },
-          { field: 'rate20ft', label: "20'" },
-          { field: 'rate40ft', label: "40'" },
-          { field: 'rateOthers', label: 'OTHERS' },
-        ]),
+        renderQuotationRateTable(
+          quotation.rateSections.freightType === 'air' ? 'AIR FREIGHT' : 'OCEAN FREIGHT',
+          quotation.rateSections.oceanFreight,
+          getQuotationRateColumns(quotation.rateSections, 'oceanFreight'),
+        ),
+        renderQuotationRateTable(
+          `${quotation.incoterm || 'EXW'} · POL: ${quotation.origin}`,
+          quotation.rateSections.exw,
+          getQuotationRateColumns(quotation.rateSections, 'exw'),
+        ),
+        renderQuotationRateTable(
+          'OCEAN IMPORT HANDLING CHARGES',
+          quotation.rateSections.oceanImportHandling,
+          getQuotationRateColumns(quotation.rateSections, 'oceanImportHandling'),
+        ),
       ].join('')
     : `<table class="charges">
         <colgroup>
