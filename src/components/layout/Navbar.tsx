@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { Search, Plus, Bell, HelpCircle, X, Smartphone, LoaderCircle, Mail } from 'lucide-react';
+import { Search, Plus, Bell, HelpCircle, X } from 'lucide-react';
 import hopelmarSymbol from '../../../assets/hopelmar-symbol.jpeg';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
@@ -41,19 +41,6 @@ interface NavbarProps {
   onSelectSearchResult?: (result: WorkspaceSearchResult) => void;
 }
 
-const decodeVapidKey = (key: string) => {
-  const padding = '='.repeat((4 - key.length % 4) % 4);
-  const base64 = (key + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  return Uint8Array.from(rawData, (character) => character.charCodeAt(0));
-};
-
-const getPushDeviceType = (): 'mobile' | 'desktop' => {
-  const isMobileAgent = /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
-  const isTouchMac = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
-  return isMobileAgent || isTouchMac ? 'mobile' : 'desktop';
-};
-
 export const Navbar: React.FC<NavbarProps> = ({ 
   breadcrumb, 
   onNewQuotation,
@@ -68,9 +55,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   const { user } = useAuth();
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [pushEnabled, setPushEnabled] = useState(false);
-  const [pushBusy, setPushBusy] = useState(false);
-  const [pushMessage, setPushMessage] = useState('');
   const [notificationError, setNotificationError] = useState('');
   const [historyAvailable, setHistoryAvailable] = useState(false);
   const [notificationHistory, setNotificationHistory] = useState<WorkspaceNotification[]>([]);
@@ -79,6 +63,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const readNotificationsKey = `hopelmar.read-notifications.${user?.id || 'guest'}`;
   const [searchOpen, setSearchOpen] = useState(false);
   const searchContainer = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const previousLocalNotificationIds = useRef<Set<string> | null>(null);
   const notificationList = useMemo(() => {
     if (!historyAvailable) return notifications;
@@ -99,33 +84,26 @@ export const Navbar: React.FC<NavbarProps> = ({
   }, [readNotificationsKey]);
 
   useEffect(() => {
-    if (!user?.id || !isSupabaseConfigured) {
-      setPushEnabled(false);
-      return;
-    }
-    setPushEnabled(false);
-    let active = true;
+    if (!('serviceWorker' in navigator)) return;
+
     void (async () => {
       try {
-        const registration = await navigator.serviceWorker?.getRegistration('/sw.js');
-        const subscription = await registration?.pushManager.getSubscription();
-        if (!subscription) {
-          if (active) setPushEnabled(false);
-          return;
+        const registration = await navigator.serviceWorker.getRegistration('/sw.js');
+        if (!registration) return;
+
+        try {
+          const subscription = await registration.pushManager.getSubscription();
+          if (subscription) await subscription.unsubscribe();
+          const activeNotifications = await registration.getNotifications();
+          activeNotifications.forEach((notification) => notification.close());
+        } finally {
+          await registration.unregister();
         }
-        const { data, error } = await supabase.from('push_subscriptions')
-          .select('endpoint')
-          .eq('user_id', user.id)
-          .eq('endpoint', subscription.endpoint)
-          .limit(1);
-        if (error) throw error;
-        if (active) setPushEnabled(Boolean(data?.length));
       } catch (error) {
-        console.error('Failed to check push notification setup.', error);
+        console.error('Failed to remove browser push notification setup.', error);
       }
     })();
-    return () => { active = false; };
-  }, [user?.id]);
+  }, []);
 
   useEffect(() => {
     if (!user?.id || !isSupabaseConfigured) {
@@ -221,9 +199,6 @@ export const Navbar: React.FC<NavbarProps> = ({
 
     const latest = added[0];
     setSelectedNotification(latest);
-    if ('Notification' in window && Notification.permission === 'granted') {
-      new Notification(latest.title, { body: latest.message, tag: latest.id });
-    }
   }, [notifications, user?.id]);
 
   useEffect(() => {
@@ -298,66 +273,9 @@ export const Navbar: React.FC<NavbarProps> = ({
     onSelectNotification?.(notification);
   };
 
-  const handlePushToggle = async () => {
-    setPushMessage('');
-    if (!user?.id) {
-      setPushMessage('Sesi login tidak tersedia. Login kembali lalu coba lagi.');
-      return;
-    }
-    if (!isSupabaseConfigured) {
-      setPushMessage('Supabase belum dikonfigurasi untuk notifikasi perangkat.');
-      return;
-    }
-    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-      setPushMessage('Browser ini belum mendukung push notification. Coba Chrome/Edge di Android atau Safari versi terbaru.');
-      return;
-    }
-    setPushBusy(true);
-    try {
-      const registration = await navigator.serviceWorker.register('/sw.js');
-      const currentSubscription = await registration.pushManager.getSubscription();
-      if (pushEnabled && currentSubscription) {
-        const { error } = await supabase.from('push_subscriptions')
-          .delete()
-          .eq('user_id', user.id)
-          .eq('endpoint', currentSubscription.endpoint);
-        if (error) throw error;
-        await currentSubscription.unsubscribe();
-        setPushEnabled(false);
-        setPushMessage('Notifikasi dinonaktifkan untuk perangkat ini.');
-      } else {
-        const vapidKey = import.meta.env.VITE_WEB_PUSH_PUBLIC_KEY as string | undefined;
-        if (!vapidKey) throw new Error('Kunci push belum dikonfigurasi. Admin perlu mengatur VITE_WEB_PUSH_PUBLIC_KEY dan secret Supabase.');
-        const permission = Notification.permission === 'granted'
-          ? 'granted'
-          : await Notification.requestPermission();
-        if (permission !== 'granted') throw new Error('Izin notifikasi tidak diberikan.');
-        const subscription = currentSubscription || await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: decodeVapidKey(vapidKey),
-        });
-        const { error } = await supabase.from('push_subscriptions').upsert({
-          user_id: user.id,
-          endpoint: subscription.endpoint,
-          subscription: subscription.toJSON(),
-          device_type: getPushDeviceType(),
-        }, { onConflict: 'endpoint' });
-        if (error) throw error;
-        setPushEnabled(true);
-        setPushMessage(getPushDeviceType() === 'mobile'
-          ? 'Notifikasi HP aktif. Pastikan izin notifikasi browser juga diizinkan.'
-          : 'Browser ini terdaftar sebagai komputer. Push workflow hanya dikirim ke HP yang mengaktifkan notifikasi.');
-      }
-    } catch (error) {
-      setPushMessage(error instanceof Error ? error.message : 'Notifikasi perangkat gagal diaktifkan.');
-    } finally {
-      setPushBusy(false);
-    }
-  };
-
   return (
-    <header className="h-[60px] bg-white border-b border-slate-200 sticky top-0 z-30 flex font-['Plus_Jakarta_Sans',sans-serif]">
-      <div className="w-[240px] shrink-0 border-r border-slate-200 px-3 flex items-center">
+    <header className="sticky top-0 z-30 flex min-h-[60px] flex-wrap border-b border-slate-200 bg-white font-['Plus_Jakarta_Sans',sans-serif] md:flex-nowrap">
+      <div className="flex h-[52px] w-full shrink-0 items-center border-b border-slate-200 px-3 md:h-auto md:w-[240px] md:border-b-0 md:border-r">
         <div className="flex items-center gap-2">
           <img src={hopelmarSymbol} alt="" className="h-9 w-9 shrink-0 object-contain" />
           <div className="min-w-0">
@@ -367,15 +285,15 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
       </div>
 
-      <div className="flex min-w-0 flex-1 items-center justify-between gap-4 px-4 sm:px-6">
+      <div className="flex min-h-[52px] w-full min-w-0 flex-1 items-center justify-between gap-2 px-3 sm:px-4 md:w-auto md:gap-4 md:px-6">
         {/* Left Breadcrumb */}
-        <div className="flex shrink-0 items-center gap-1.5 text-xs">
+        <div className="flex min-w-0 shrink items-center gap-1.5 truncate text-[11px] md:shrink-0 md:text-xs">
           {breadcrumb.map((crumb, idx) => (
             <React.Fragment key={idx}>
               {idx > 0 && <span className="text-slate-400">/</span>}
               <span
                 onClick={idx === 0 && onNavigateHome ? onNavigateHome : undefined}
-                className={`${
+                className={`truncate ${
                   idx === breadcrumb.length - 1
                     ? 'font-bold text-slate-800'
                     : 'text-slate-500 font-medium cursor-pointer hover:text-slate-800'
@@ -388,10 +306,14 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Center Search Input */}
-        <div ref={searchContainer} className="relative mx-2 hidden min-w-0 max-w-md flex-1 md:block">
+        <div
+          ref={searchContainer}
+          className={`${searchOpen ? 'block' : 'hidden'} absolute left-3 right-3 top-full z-40 md:relative md:left-auto md:right-auto md:top-auto md:mx-2 md:block md:min-w-0 md:max-w-md md:flex-1`}
+        >
           <div className="relative flex items-center">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3" />
             <input
+              ref={searchInput}
               type="text"
               placeholder="Search Job, BL, Quotation, Client..."
               value={searchValue}
@@ -426,13 +348,32 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Right User & Actions */}
         <div className="flex shrink-0 items-center gap-3">
+          <button
+            type="button"
+            title="Search"
+            aria-label="Cari"
+            aria-expanded={searchOpen}
+            onClick={() => {
+              const willOpen = !searchOpen;
+              setSearchOpen(willOpen);
+              setNotificationsOpen(false);
+              setHelpOpen(false);
+              if (willOpen) window.setTimeout(() => searchInput.current?.focus(), 0);
+            }}
+            className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 md:hidden"
+          >
+            <Search className="h-4 w-4" />
+          </button>
           {onNewQuotation && (
             <button
+              type="button"
+              title="New Quotation"
+              aria-label="Buat quotation baru"
               onClick={onNewQuotation}
-              className="px-3 py-1.5 rounded-lg bg-[#b91c1c] hover:bg-[#991b1b] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+              className="flex items-center gap-1.5 rounded-lg bg-[#b91c1c] px-2 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#991b1b] sm:px-3"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>New Quotation</span>
+              <span className="hidden xl:inline">New Quotation</span>
             </button>
           )}
 
@@ -475,26 +416,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
                   )) : <p className="p-5 text-center text-xs text-slate-500">Belum ada notifikasi.</p>}
                 </div>
-                <div className="border-t border-slate-100 p-3">
-                  {getPushDeviceType() === 'mobile' ? (
-                    <div className="rounded-lg bg-blue-50 p-3 text-center">
-                      <Mail className="mx-auto h-4 w-4 text-blue-700" />
-                      <p className="mt-1 text-[11px] font-bold text-slate-800">Notifikasi HP dikirim melalui email</p>
-                      <p className="mt-1 break-all text-[10px] text-slate-600">{user?.email}</p>
-                      <p className="mt-2 text-[10px] text-slate-500">Email hanya berisi pemberitahuan. Tindak lanjut tetap dilakukan melalui laptop/PC.</p>
-                    </div>
-                  ) : (
-                    <>
-                      <button type="button" onClick={() => void handlePushToggle()} disabled={pushBusy} className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                        {pushBusy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Smartphone className="h-4 w-4" />}
-                        {pushBusy ? 'Memproses...' : pushEnabled ? 'Matikan notifikasi browser' : 'Aktifkan notifikasi browser'}
-                      </button>
-                      {pushMessage && <p role="status" className="mt-2 text-center text-[10px] text-slate-600">{pushMessage}</p>}
-                      <p className="mt-2 text-center text-[10px] text-slate-500">Di HP, notifikasi workflow dikirim melalui email. Pekerjaan tetap dilakukan di laptop/PC.</p>
-                    </>
-                  )}
-                  {notificationError && <p role="status" className="mt-2 text-center text-[10px] text-red-600">{notificationError}</p>}
-                </div>
+                {notificationError && (
+                  <p role="status" className="border-t border-slate-100 p-3 text-center text-[10px] text-red-600">
+                    {notificationError}
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -524,7 +450,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <li><strong className="text-slate-800">Pencarian:</strong> cari nomor job, BL/AWB, quotation, atau nama customer melalui kotak pencarian.</li>
                   <li><strong className="text-slate-800">Notifikasi:</strong> lonceng menampilkan hal yang perlu ditindaklanjuti pada alur kerja Anda.</li>
                   <li><strong className="text-slate-800">Dokumen legalitas:</strong> buka Master Customer, pilih Dokumen legalitas, lalu unggah file. Dokumen digunakan kembali untuk order berikutnya.</li>
-                  <li><strong className="text-slate-800">HP:</strong> aktifkan notifikasi dari lonceng. Untuk memperbaiki dokumen, buka aplikasi di laptop/PC.</li>
                 </ol>
               </div>
             )}

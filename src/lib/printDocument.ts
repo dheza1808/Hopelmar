@@ -1,6 +1,27 @@
 import hopelmarLogo from '../../assets/hopelmar-logo.jpeg';
-import type { CustomerAccount, Job, PnlReport, Quotation, QuotationRateColumn, QuotationRateLine } from '../types';
+import type {
+  CustomerAccount,
+  DebitNote,
+  Invoice,
+  InvoiceCategorySection,
+  Job,
+  PettyCashEntry,
+  PnlReport,
+  Quotation,
+  QuotationRateColumn,
+  QuotationRateLine,
+} from '../types';
 import { getQuotationRateColumns } from './quotationRateColumns';
+import {
+  PETTY_CASH_CATEGORIES,
+  formatDisplayDateId,
+  formatShortDmy,
+  getInvoiceSectionColumns,
+  numberToIndonesianWords,
+  type SoaAgingSummary,
+  type SoaRow,
+} from './invoiceHelpers';
+import { buildPettyCashReportRows } from './exportPettyCashExcel';
 
 export interface PrintDocumentRow {
   label: string;
@@ -34,6 +55,9 @@ const openPrintWindow = (title: string, content: string, styles: string) => {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>${escapeHtml(title)}</title>
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link href="https://fonts.googleapis.com/css2?family=Carlito:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet">
         <style>${styles}</style>
       </head>
       <body>${content}</body>
@@ -477,3 +501,599 @@ export const printDocument = (
       `;
   openPrintWindow(`${title} - ${reference}`, content, styles);
 };
+
+const formatAcctNumber = (value: number) => {
+  if (!Number.isFinite(value) || value === 0) return '-';
+  return value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
+
+const formatIdrPlain = (value: number) => {
+  if (!Number.isFinite(value) || value === 0) return '';
+  return `Rp${Math.round(value).toLocaleString('en-US')}`;
+};
+
+const hopelmarAddressHtml = `
+  <div class="addr">
+    Komplek Perkantoran Apartemen<br>
+    Permata Executive Lantai.2 R.5<br>
+    Jl. Raya Pos Pengumben,<br>
+    Jakarta Barat 11550<br>
+    Telp. 021.53667775<br>
+    Email. info@hopelmarlogistics.com<br>
+    www.hopelmarlogistics.com
+  </div>`;
+
+const hopelmarBankBoxHtml = (isSoa = false) => `
+  <div class="bank-box">
+    <div class="bank-intro">Kindly transfer your payment to our Account</div>
+    <table class="bank-table">
+      <tbody>
+        <tr><td class="bk-label">COMPANY NAME</td><td class="bk-colon">:</td><td class="bk-val bold">PT. HOPELMAR INTERNASIONAL</td></tr>
+        <tr><td class="bk-label">COMPANY ADDRESSS</td><td class="bk-colon">:</td><td class="bk-val">Komplek Perkantoran Apartemen Permata Executive Lantai.2<br>R.5 Jl. Raya Pos Pengumben, Jakarta Barat 11550</td></tr>
+        <tr><td class="bk-label">ACCOUNT No</td><td class="bk-colon">:</td><td class="bk-val bold">165-00-1606.1971</td></tr>
+        <tr><td class="bk-label">BENEFICIARY BANK</td><td class="bk-colon">:</td><td class="bk-val">MANDIRI BANK</td></tr>
+        <tr><td class="bk-label">BENEFICIARY BANK ADDRESS</td><td class="bk-colon">:</td><td class="bk-val">CABANG BUSINESS PARK – KEBON JERUK JAKARTA BARAT</td></tr>
+        <tr><td class="bk-label">SWIFT CODE</td><td class="bk-colon">:</td><td class="bk-val">BMRIIDJA</td></tr>
+      </tbody>
+    </table>
+    <div class="bank-note">
+      ${isSoa
+        ? 'Please submit your bank remitance slip to our Finance Department. Every payment by Check / Bilyet Giro is only considered valid after the Check / Bilyet Giro can be cashed or cleared.'
+        : 'Please submit your bank remitance slip to our Finance Department. Every payment by Check / Bilyet Giro is only considered valid after the Check / Bilyet Giro can be cashed or cleared. This invoice is considered valid if the money has been received in our account.'}
+    </div>
+  </div>`;
+
+const fmDocumentBaseStyles = `
+  @page { size: A4 portrait; margin: 10mm 13mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: #000; font: 10.5px/1.25 'Calibri', 'Carlito', 'Segoe UI', Arial, sans-serif; }
+  .doc-wrap { width: 100%; }
+  .top-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 10px; }
+  .brand-col { width: 41%; }
+  .brand-col img { display: block; width: 185px; height: auto; margin-bottom: 6px; }
+  .addr { font-size: 9.5px; line-height: 1.32; color: #595959; }
+  .meta-col { width: 57%; }
+  .doc-title { margin: 8px 0 8px; text-align: right; padding-right: 12px; font-size: 24px; font-weight: 700; letter-spacing: .3px; color: #000; font-family: 'Calibri', 'Carlito', 'Segoe UI', Arial, sans-serif; }
+  .meta-table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+  .meta-table td { border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 2.5px 4px; vertical-align: top; }
+  .meta-table td.m-key { width: 28%; font-weight: 400; }
+  .meta-table td.m-sep { width: 4%; text-align: center; }
+  .meta-table td.m-val { width: 68%; font-weight: 400; }
+  .kurs-row { text-align: right; font-weight: 700; font-size: 10.5px; margin: 6px 2px 3px; }
+  .main-table { width: 100%; border-collapse: collapse; border: 1.8px solid #000; font-size: 10px; }
+  .main-table th, .main-table td { border: 1px solid #000; padding: 2.5px 5px; vertical-align: middle; height: 17px; }
+  .main-table thead th { text-align: center; font-weight: 700; background: #fff; font-size: 10px; border-bottom: 1.5px solid #000; }
+  .banner-row td { background: #595959; color: #fff; font-weight: 700; text-align: center; font-size: 9.5px; padding: 3px 6px; letter-spacing: .15px; }
+  .cat-row td { font-weight: 400; background: #fff; }
+  .num { text-align: right; white-space: nowrap; }
+  .ctr { text-align: center; white-space: nowrap; }
+  .in-words-cell { vertical-align: top !important; padding: 4px 8px !important; }
+  .in-words-label { font-weight: 400; margin-bottom: 10px; display: block; font-size: 10px; }
+  .in-words-text { text-align: center; font-style: italic; font-size: 10px; line-height: 1.35; display: block; padding: 2px 8px; }
+  .sum-label { font-weight: 700; text-align: right; padding-right: 6px !important; font-size: 10px; }
+  .sum-full { background: #f2f2f2; font-weight: 700; }
+  .bank-box { margin-top: 8px; border: 1.5px solid #000; padding: 5px 8px; font-size: 9.5px; }
+  .bank-intro { font-size: 8.5px; color: #595959; margin-bottom: 4px; }
+  .bank-table { width: 100%; border-collapse: collapse; }
+  .bank-table td { padding: 1.5px 3px; vertical-align: top; font-size: 9.5px; }
+  .bk-label { width: 31%; padding-left: 34px !important; }
+  .bk-colon { width: 3%; text-align: center; }
+  .bk-val { width: 66%; }
+  .bold { font-weight: 700; }
+  .bank-note { margin-top: 6px; font-size: 8px; color: #404040; text-align: center; line-height: 1.3; }
+  .sig-block { margin-top: 16px; margin-left: 24px; width: 190px; text-align: center; page-break-inside: avoid; }
+  .sig-block p { margin: 0 0 46px; font-size: 10.5px; font-weight: 700; }
+  .sig-block strong { font-size: 10.5px; font-weight: 700; }
+  .doc-footer { display: flex; justify-content: space-between; margin-top: 20px; font-size: 9px; font-weight: 700; color: #000; }
+  @media print { tr, .bank-box, .sig-block { page-break-inside: avoid; } }
+`;
+
+export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccount, job?: Job) => {
+  const sections: InvoiceCategorySection[] = invoice.sections && invoice.sections.length > 0
+    ? invoice.sections
+    : [
+        {
+          id: 'default',
+          title: '',
+          lines: (invoice.lineItems && invoice.lineItems.length > 0
+            ? invoice.lineItems
+            : [{ description: 'Freight & Logistics Service', amount: invoice.subtotal }]
+          ).map((item) => ({
+            description: item.description,
+            currency: 'IDR',
+            exchangeRate: 1,
+            unitPrice: item.amount,
+            quantity: 1,
+            amountIdr: item.amount,
+          })),
+        },
+      ];
+
+  const allColumns = getInvoiceSectionColumns(sections[0]);
+  const standardFieldSet = new Set(['description', 'currency', 'exchangeRate', 'unitPrice', 'quantity', 'amountIdr']);
+  const hasCustomColumns = sections.some((sec) => {
+    const cols = getInvoiceSectionColumns(sec);
+    return cols.some((col) => !col.field || !standardFieldSet.has(col.field));
+  });
+
+  const foreignRates = new Map<string, number>();
+  Object.entries(invoice.currencyRates || {}).forEach(([code, rate]) => {
+    if (code && code.toUpperCase() !== 'IDR' && rate > 0) {
+      foreignRates.set(code.toUpperCase(), rate);
+    }
+  });
+  sections.forEach((sec) => {
+    sec.lines.forEach((line) => {
+      const code = (line.currency || 'IDR').toUpperCase();
+      if (code !== 'IDR' && line.exchangeRate > 0 && !foreignRates.has(code)) {
+        foreignRates.set(code, line.exchangeRate);
+      }
+    });
+  });
+
+  const kursHtml = Array.from(foreignRates.entries())
+    .map(([code, rate]) => `<div class="kurs-row">KURS ${escapeHtml(code)} - IDR : &nbsp;&nbsp; ${escapeHtml(formatAcctNumber(rate))}</div>`)
+    .join('');
+
+  const primaryForeignCurrency = Array.from(foreignRates.keys())[0];
+  const unitPriceHeaderLabel = primaryForeignCurrency ? `UNIT PRICE (${primaryForeignCurrency})` : 'UNIT PRICE (IDR)';
+
+  // Build table columns
+  const displayCols = hasCustomColumns
+    ? allColumns
+    : [
+        { id: 'description', label: 'DESCRIPTION', field: 'description' as const },
+        { id: 'unitPrice', label: unitPriceHeaderLabel, field: 'unitPrice' as const },
+        { id: 'quantity', label: 'QTY', field: 'quantity' as const },
+        { id: 'amountIdr', label: 'AMOUNT (IDR)', field: 'amountIdr' as const },
+      ];
+
+  const totalColSpan = 1 + displayCols.length; // No + displayCols
+  const labelColSpan = displayCols.length >= 3 ? 2 : 1;
+  const leftSummarySpan = Math.max(1, totalColSpan - labelColSpan - 1);
+
+  let bodyRowsHtml = '';
+  if (invoice.shipmentHeader) {
+    bodyRowsHtml += `<tr class="banner-row"><td colspan="${totalColSpan}">${escapeHtml(invoice.shipmentHeader)}</td></tr>`;
+  }
+
+  sections.forEach((sec) => {
+    const secHasIdrOnly = sec.lines.length > 0 && sec.lines.every((l) => (l.currency || 'IDR').toUpperCase() === 'IDR');
+    const showIdrMarker = Boolean(primaryForeignCurrency) && secHasIdrOnly;
+    if (sec.title.trim()) {
+      bodyRowsHtml += `<tr class="cat-row"><td></td><td colspan="${Math.max(1, displayCols.length - 1)}">${escapeHtml(sec.title.toUpperCase())}</td><td class="ctr">${showIdrMarker ? 'IDR' : ''}</td></tr>`;
+    }
+    sec.lines.forEach((line) => {
+      const lineCcy = (line.currency || 'IDR').toUpperCase();
+      const cells = displayCols.map((col) => {
+        if (!col.field) {
+          return `<td>${escapeHtml(String(line.additionalFields?.[col.id] ?? ''))}</td>`;
+        }
+        switch (col.field) {
+          case 'description':
+            return `<td>${escapeHtml(line.description || '-')}</td>`;
+          case 'currency':
+            return `<td class="ctr">${escapeHtml(lineCcy)}</td>`;
+          case 'exchangeRate':
+            return `<td class="num">${escapeHtml(lineCcy === 'IDR' ? '1' : formatAcctNumber(line.exchangeRate))}</td>`;
+          case 'unitPrice': {
+            const val = line.unitPrice ? formatAcctNumber(line.unitPrice) : '';
+            const prefix = !hasCustomColumns && primaryForeignCurrency && lineCcy !== primaryForeignCurrency && val
+              ? `${lineCcy} `
+              : '';
+            return `<td class="num">${escapeHtml(`${prefix}${val}`)}</td>`;
+          }
+          case 'quantity':
+            return `<td class="ctr">${escapeHtml(line.quantity === 1 || line.quantity === '1' ? '' : String(line.quantity ?? ''))}</td>`;
+          case 'amountIdr':
+            return `<td class="num">${escapeHtml(line.amountIdr > 0 ? formatAcctNumber(line.amountIdr) : '-')}</td>`;
+        }
+      }).join('');
+      bodyRowsHtml += `<tr><td class="ctr"></td>${cells}</tr>`;
+    });
+  });
+
+  const subtotal = invoice.subtotal ?? invoice.totalSelling;
+  const vatTaxBase = invoice.vatTaxBase ?? subtotal;
+  const taxAmount = invoice.taxAmount ?? 0;
+  const stampFee = invoice.stampFee ?? 0;
+  const totalSelling = invoice.totalSelling;
+  const inWords = invoice.inWords || numberToIndonesianWords(totalSelling);
+
+  const content = `
+    <main class="doc-wrap">
+      <header class="top-header">
+        <div class="brand-col">
+          <img src="${hopelmarLogo}" alt="Hopelmar Logistics">
+          ${hopelmarAddressHtml}
+        </div>
+        <div class="meta-col">
+          <h1 class="doc-title">INVOICE</h1>
+          <table class="meta-table">
+            <tbody>
+              <tr><td class="m-key">DATE</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(formatDisplayDateId(invoice.issueDate))}</td></tr>
+              <tr><td class="m-key">INVOICE No</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.invoiceNo)}</td></tr>
+              <tr><td class="m-key">BILL TO</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.customerName)}</td></tr>
+              <tr><td class="m-key">ATTN</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.attn || customer?.contactPerson || '-')}</td></tr>
+              <tr><td class="m-key">AWB No</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.awbNo || job?.blNumber || '-')}</td></tr>
+              <tr><td class="m-key">No. PENGAJUAN</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.pengajuanNo || job?.pibAjuNo || '-')}</td></tr>
+              <tr><td class="m-key"></td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.referenceNote || '')}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </header>
+
+      ${kursHtml}
+
+      <table class="main-table">
+        <thead>
+          <tr>
+            <th style="width:28px;">No</th>
+            ${displayCols.map((col) => `<th>${escapeHtml(col.label)}</th>`).join('')}
+          </tr>
+        </thead>
+        <tbody>
+          ${bodyRowsHtml}
+          <tr>
+            <td colspan="${leftSummarySpan}" rowspan="5" class="in-words-cell">
+              <span class="in-words-label">in words :</span>
+              <span class="in-words-text">${escapeHtml(inWords)}</span>
+            </td>
+            <td colspan="${labelColSpan}" class="sum-label">Total Sales</td>
+            <td class="num bold">${escapeHtml(formatAcctNumber(subtotal))}</td>
+          </tr>
+          <tr>
+            <td colspan="${labelColSpan}" class="sum-label">VAT Tax Base</td>
+            <td class="num">${escapeHtml(formatAcctNumber(vatTaxBase))}</td>
+          </tr>
+          <tr>
+            <td colspan="${labelColSpan}" class="sum-label">VAT</td>
+            <td class="num">${escapeHtml(taxAmount > 0 ? formatAcctNumber(taxAmount) : '-')}</td>
+          </tr>
+          <tr>
+            <td colspan="${labelColSpan}" class="sum-label">STAMP 10000</td>
+            <td class="num">${escapeHtml(stampFee > 0 ? formatAcctNumber(stampFee) : '-')}</td>
+          </tr>
+          <tr class="sum-full">
+            <td colspan="${labelColSpan}" class="sum-label">FULL AMOUNT</td>
+            <td class="num bold">${escapeHtml(formatAcctNumber(totalSelling))}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      ${hopelmarBankBoxHtml(false)}
+
+      <div class="sig-block">
+        <p>Best Regards,</p>
+        <strong>NEDDI ELMAR</strong>
+      </div>
+
+      <footer class="doc-footer">
+        <span>FM-706-1</span>
+        <span>Effective Date : 01-09-2017</span>
+      </footer>
+    </main>`;
+
+  openPrintWindow(`Invoice - ${invoice.invoiceNo}`, content, fmDocumentBaseStyles);
+};
+
+export const printDebitNoteDocument = (
+  debitNote: DebitNote,
+  invoice?: Invoice,
+  customer?: CustomerAccount,
+  job?: Job,
+) => {
+  const dnNo = debitNote.debitNoteNo
+    || (debitNote.invoiceNumber.includes('/INV/')
+      ? debitNote.invoiceNumber.replace('/INV/', '/DN/')
+      : `HOL/DN/${debitNote.jobNumber}`);
+  const items = debitNote.items && debitNote.items.length > 0
+    ? debitNote.items
+    : [{ description: debitNote.reason, unitPrice: debitNote.amount, quantity: 1, amount: debitNote.amount }];
+  const minRows = Math.max(10, items.length);
+  const stampFee = debitNote.stampFee ?? 0;
+  const total = items.reduce((sum, item) => sum + item.amount, 0) || debitNote.amount;
+  const fullAmount = total + stampFee;
+  const inWords = numberToIndonesianWords(fullAmount);
+  const shipmentHeader = debitNote.shipmentHeader
+    || invoice?.shipmentHeader
+    || (job
+      ? `${(job.shipmentType || '').toUpperCase()}-${(job.serviceType || job.mode || '').toUpperCase()} . ${debitNote.customerName.toUpperCase()} . ${(job.origin || '').toUpperCase()} - ${(job.destination || '').toUpperCase()}`
+      : '');
+
+  const rowsHtml = Array.from({ length: minRows }, (_, idx) => {
+    const item = items[idx];
+    if (!item) {
+      return `<tr><td class="ctr">&nbsp;</td><td></td><td class="num"></td><td class="ctr"></td><td class="num">-</td></tr>`;
+    }
+    return `<tr>
+      <td class="ctr"></td>
+      <td>${escapeHtml(item.description)}</td>
+      <td class="num">${escapeHtml(item.unitPrice > 0 ? formatAcctNumber(item.unitPrice) : '')}</td>
+      <td class="ctr">${escapeHtml(item.quantity > 1 ? String(item.quantity) : '')}</td>
+      <td class="num">${escapeHtml(formatAcctNumber(item.amount))}</td>
+    </tr>`;
+  }).join('');
+
+  const content = `
+    <main class="doc-wrap">
+      <header class="top-header">
+        <div class="brand-col">
+          <img src="${hopelmarLogo}" alt="Hopelmar Logistics">
+          ${hopelmarAddressHtml}
+        </div>
+        <div class="meta-col">
+          <h1 class="doc-title">DEBIT NOTE</h1>
+          <table class="meta-table">
+            <tbody>
+              <tr><td class="m-key">DATE</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(formatDisplayDateId(debitNote.createdAt))}</td></tr>
+              <tr><td class="m-key">DEBIT NOTE No</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(dnNo)}</td></tr>
+              <tr><td class="m-key">BILL TO</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(debitNote.customerName)}</td></tr>
+              <tr><td class="m-key">ATTN</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(debitNote.attn || invoice?.attn || customer?.contactPerson || '-')}</td></tr>
+              <tr><td class="m-key">AWB No</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(debitNote.awbNo || invoice?.awbNo || job?.blNumber || '-')}</td></tr>
+              <tr><td class="m-key">No. PENGAJUAN</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(debitNote.pengajuanNo || invoice?.pengajuanNo || job?.pibAjuNo || '-')}</td></tr>
+              <tr><td class="m-key"></td><td class="m-sep">:</td><td class="m-val"></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </header>
+
+      <table class="main-table" style="margin-top: 10px;">
+        <thead>
+          <tr>
+            <th style="width:28px;">No</th>
+            <th>DESCRIPTION</th>
+            <th style="width:110px;">UNIT PRICE (IDR)</th>
+            <th style="width:52px;">QTY</th>
+            <th style="width:110px;">AMOUNT (IDR)</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${shipmentHeader ? `<tr class="banner-row"><td colspan="5">${escapeHtml(shipmentHeader)}</td></tr>` : ''}
+          ${rowsHtml}
+          <tr>
+            <td colspan="2" rowspan="4" class="in-words-cell">
+              <span class="in-words-label">in words :</span>
+              <span class="in-words-text">${escapeHtml(inWords)}</span>
+            </td>
+            <td colspan="2" class="sum-label">Total</td>
+            <td class="num bold">${escapeHtml(formatAcctNumber(total))}</td>
+          </tr>
+          <tr>
+            <td colspan="2" class="sum-label">&nbsp;</td>
+            <td class="num"></td>
+          </tr>
+          <tr>
+            <td colspan="2" class="sum-label">STAMP 10000</td>
+            <td class="num">${escapeHtml(stampFee > 0 ? formatAcctNumber(stampFee) : '-')}</td>
+          </tr>
+          <tr class="sum-full">
+            <td colspan="2" class="sum-label">FULL AMOUNT</td>
+            <td class="num bold">${escapeHtml(formatAcctNumber(fullAmount))}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      ${hopelmarBankBoxHtml(false)}
+
+      <div class="sig-block">
+        <p>Best Regards,</p>
+        <strong>NEDDI ELMAR</strong>
+      </div>
+
+      <footer class="doc-footer">
+        <span>FM-706-1</span>
+        <span>Effective Date : 01-09-2017</span>
+      </footer>
+    </main>`;
+
+  openPrintWindow(`Debit Note - ${dnNo}`, content, fmDocumentBaseStyles);
+};
+
+export const printSoaDocument = (soa: {
+  customerName: string;
+  attn: string;
+  asOfDateIso: string;
+  rows: SoaRow[];
+  totalInvoiceIdr: number;
+  totalDebitNoteIdr: number;
+  totalBillingIdr: number;
+  totalBalance: number;
+  aging: SoaAgingSummary;
+}) => {
+  const rowsHtml = soa.rows.map((row, idx) => `
+    <tr>
+      <td class="ctr">${idx + 1}</td>
+      <td class="ctr">${escapeHtml(formatShortDmy(row.invoice.issueDate))}</td>
+      <td class="ctr">${escapeHtml(row.invoice.invoiceNo)}</td>
+      <td class="num">${escapeHtml(formatAcctNumber(row.invoiceAmount))}</td>
+      <td class="num">${escapeHtml(row.debitNoteAmount > 0 ? formatAcctNumber(row.debitNoteAmount) : '-')}</td>
+      <td class="num">${escapeHtml(formatAcctNumber(row.billingTotal))}</td>
+      <td class="ctr">${escapeHtml(formatShortDmy(row.invoice.dueDate))}</td>
+      <td class="num">${escapeHtml(row.paidAmount > 0 ? formatAcctNumber(row.balance) : '')}</td>
+    </tr>
+  `).join('');
+
+  const content = `
+    <main class="doc-wrap">
+      <header class="top-header">
+        <div class="brand-col">
+          <img src="${hopelmarLogo}" alt="Hopelmar Logistics">
+          ${hopelmarAddressHtml}
+        </div>
+        <div class="meta-col">
+          <h1 class="doc-title" style="font-size:21px;margin-top:14px;padding-right:4px;">STATEMENT OF ACCOUNTS</h1>
+          <table class="meta-table">
+            <tbody>
+              <tr><td class="m-key" style="width:26%;">DATE</td><td class="m-val" style="width:74%;">${escapeHtml(formatDisplayDateId(soa.asOfDateIso))}</td></tr>
+              <tr><td class="m-key" style="width:26%;">TO</td><td class="m-val" style="width:74%;">${escapeHtml(soa.customerName)}</td></tr>
+              <tr><td class="m-key" style="width:26%;">ATTN</td><td class="m-val" style="width:74%;">${escapeHtml(soa.attn || '-')}</td></tr>
+              <tr><td class="m-key" style="width:26%;">CURRENCY</td><td class="m-val" style="width:74%;">IDR</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </header>
+
+      <table class="main-table" style="margin-top:14px;">
+        <thead>
+          <tr>
+            <th style="width:26px;">No</th>
+            <th style="width:72px;">DATE</th>
+            <th style="width:108px;">INVOICE NO.</th>
+            <th>INVOICE<br>IDR</th>
+            <th>DEBIT NOTE<br>IDR</th>
+            <th>BILING TOTAL<br>IDR</th>
+            <th style="width:72px;">DUE DATE</th>
+            <th>BALANCE</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+          <tr class="bold">
+            <td colspan="3"></td>
+            <td class="num">${escapeHtml(formatAcctNumber(soa.totalInvoiceIdr))}</td>
+            <td class="num">${escapeHtml(soa.totalDebitNoteIdr > 0 ? formatAcctNumber(soa.totalDebitNoteIdr) : '-')}</td>
+            <td class="num">${escapeHtml(formatAcctNumber(soa.totalBillingIdr))}</td>
+            <td></td>
+            <td class="num">${escapeHtml(soa.totalBalance !== soa.totalBillingIdr ? formatAcctNumber(soa.totalBalance) : '')}</td>
+          </tr>
+          <tr>
+            <td colspan="8" style="height:14px;"></td>
+          </tr>
+          <tr>
+            <td colspan="6" class="sum-label" style="border-left:1.8px solid #000;">CURRENT</td>
+            <td class="ctr bold">IDR</td>
+            <td class="num">${escapeHtml(soa.aging.current > 0 ? formatAcctNumber(soa.aging.current) : '-')}</td>
+          </tr>
+          <tr>
+            <td colspan="6" class="sum-label" style="border-left:1.8px solid #000;">1 - 15 DAYS PAST DUE</td>
+            <td class="ctr bold">IDR</td>
+            <td class="num">${escapeHtml(soa.aging.days1To15 > 0 ? formatAcctNumber(soa.aging.days1To15) : '-')}</td>
+          </tr>
+          <tr>
+            <td colspan="6" class="sum-label" style="border-left:1.8px solid #000;">15 - 30 DAYS PAST DUE</td>
+            <td class="ctr bold">IDR</td>
+            <td class="num">${escapeHtml(soa.aging.days15To30 > 0 ? formatAcctNumber(soa.aging.days15To30) : '-')}</td>
+          </tr>
+          <tr>
+            <td colspan="6" class="sum-label" style="border-left:1.8px solid #000;">OVER 30 DAYS PAST DUE</td>
+            <td class="ctr bold">IDR</td>
+            <td class="num">${escapeHtml(soa.aging.over30 > 0 ? formatAcctNumber(soa.aging.over30) : '-')}</td>
+          </tr>
+          <tr style="background:#e5e5e5;" class="bold">
+            <td colspan="6" class="sum-label" style="border-left:1.8px solid #000;background:#e5e5e5;">AMOUNT DUE</td>
+            <td class="ctr bold" style="background:#e5e5e5;">IDR</td>
+            <td class="num bold" style="background:#e5e5e5;">${escapeHtml(formatAcctNumber(soa.aging.amountDue))}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      ${hopelmarBankBoxHtml(true)}
+
+      <div class="sig-block" style="margin-left:0;text-align:left;">
+        <p style="font-weight:400;">Best Regards,</p>
+        <strong style="font-weight:400;">NEDDI ELMAR</strong>
+      </div>
+
+      <footer class="doc-footer">
+        <span>FM-706-2</span>
+        <span>Effective Date : 01-09-2017</span>
+      </footer>
+    </main>`;
+
+  openPrintWindow(`SOA - ${soa.customerName}`, content, fmDocumentBaseStyles);
+};
+
+export const printPettyCashReport = (entries: PettyCashEntry[], periodLabel: string) => {
+  const { rows, totals } = buildPettyCashReportRows(entries);
+  const categoryLabels: Record<string, string> = {
+    Transport: 'Transport',
+    Konsumsi: 'konsumsi',
+    ATK: 'ATK',
+    Listrik: 'Listrik',
+    Parkir: 'Parkir',
+    Pantry: 'Pantry',
+    'Uang Makan': 'uang makan',
+    'Lain-lain': 'Lain-lain',
+  };
+
+  const rowsHtml = rows.map((row) => `
+    <tr>
+      <td class="ctr" style="width:28px;">${escapeHtml(row.monthLabel)}</td>
+      <td class="ctr" style="width:22px;">${escapeHtml(row.dayNumber)}</td>
+      <td>${escapeHtml(row.description)}</td>
+      <td class="num">${escapeHtml(formatIdrPlain(row.debit))}</td>
+      <td class="num">${escapeHtml(formatIdrPlain(row.kredit))}</td>
+      ${PETTY_CASH_CATEGORIES.map((cat) => `<td class="num">${escapeHtml(formatIdrPlain(row.categories[cat]))}</td>`).join('')}
+    </tr>
+  `).join('');
+
+  const content = `
+    <main class="kas-wrap">
+      <h1>LAPORAN KAS KECIL</h1>
+      <p class="period">${escapeHtml(periodLabel)}</p>
+      <table>
+        <thead>
+          <tr>
+            <th colspan="2" rowspan="2">Tanggal</th>
+            <th rowspan="2" style="width:26%;">Keterangan</th>
+            <th rowspan="2">Debit</th>
+            <th rowspan="2">Kredit</th>
+            <th colspan="8">Pos Pengeluaran</th>
+          </tr>
+          <tr>
+            ${PETTY_CASH_CATEGORIES.map((cat) => `<th>${escapeHtml(categoryLabels[cat] || cat)}</th>`).join('')}
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml || '<tr><td></td><td></td><td>Belum ada transaksi pada periode ini</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>'}
+          <tr class="total-row">
+            <td colspan="3" class="ctr bold">TOTAL</td>
+            <td class="num bold">${escapeHtml(formatIdrPlain(totals.debit) || 'Rp0')}</td>
+            <td class="num bold">${escapeHtml(formatIdrPlain(totals.kredit) || 'Rp0')}</td>
+            ${PETTY_CASH_CATEGORIES.map((cat) => `<td class="num bold">${escapeHtml(formatIdrPlain(totals.categories[cat]) || 'Rp0')}</td>`).join('')}
+          </tr>
+          <tr>
+            <td colspan="3" class="bold" style="border:none;">Sisa Saldo</td>
+            <td style="border:none;"></td>
+            <td class="num bold saldo-cell">${escapeHtml(formatIdrPlain(totals.endingBalance) || 'Rp0')}</td>
+            <td colspan="8" style="border:none;"></td>
+          </tr>
+        </tbody>
+      </table>
+      <footer class="approval">
+        <div>
+          <p>Dibuat oleh,</p>
+          <span class="line">Admin Invoice</span>
+        </div>
+        <div>
+          <p>Diketahui / Disetujui oleh,</p>
+          <span class="line">Atasan / Pimpinan</span>
+        </div>
+      </footer>
+    </main>`;
+
+  const styles = `
+    @page { size: A4 landscape; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #000; font: 9px 'Calibri', 'Carlito', 'Segoe UI', Arial, sans-serif; }
+    h1 { margin: 0; text-align: center; font-size: 14px; font-weight: 700; letter-spacing: .3px; }
+    .period { margin: 2px 0 8px; text-align: center; font-size: 10.5px; font-weight: 700; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    th, td { border: 1px solid #333; padding: 3px 4px; vertical-align: middle; overflow-wrap: anywhere; }
+    thead th { background: #f1f5f9; text-align: center; font-weight: 700; font-size: 8px; }
+    .ctr { text-align: center; }
+    .num { text-align: right; white-space: nowrap; }
+    .bold { font-weight: 700; }
+    .total-row { background: #f8fafc; }
+    .saldo-cell { background: #ffff00; border: 1.5px solid #111; }
+    .approval { display: flex; justify-content: space-between; margin-top: 22px; padding: 0 36px; page-break-inside: avoid; }
+    .approval div { width: 180px; text-align: center; }
+    .approval p { margin: 0 0 38px; font-size: 9px; }
+    .approval .line { display: inline-block; border-top: 1px solid #111; padding-top: 3px; min-width: 140px; font-weight: 700; font-size: 9px; }
+    @media print { tr, .approval { page-break-inside: avoid; } }
+  `;
+
+  openPrintWindow(`Laporan Kas Kecil - ${periodLabel}`, content, styles);
+};
+

@@ -8,12 +8,14 @@ interface InvoicingPageProps extends RolePageProps {
 
 export const InvoicingPage: React.FC<InvoicingPageProps> = ({ role, activeTab, views }) => {
   if (role === 'admin_invoice') {
-    if (activeTab === 'payments') return <>{views.payments()}</>;
+    if (activeTab === 'soa') return <>{views.soa()}</>;
+    if (activeTab === 'debit-notes') return <>{views.debitNotes()}</>;
     if (activeTab === 'petty-cash') return <>{views.pettyCash()}</>;
     if (activeTab === 'billing') return <>{views.invoicing()}</>;
     return <>{views.dashboard()}</>;
   }
 
+  if (activeTab === 'payments') return <>{views.payments()}</>;
   if (activeTab === 'billing') return <>{views.accountingInvoices()}</>;
   if (activeTab === 'pnl-data') {
     return <div className="space-y-5">{views.reports()}{views.reconciliation()}</div>;

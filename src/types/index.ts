@@ -257,6 +257,37 @@ export interface QuotationLineItem {
 export type InvoiceStatus = 'unpaid' | 'partial' | 'paid' | 'overdue';
 export type PaymentMethod = 'Kredit' | 'COD';
 
+export type InvoiceColumnField =
+  | 'description'
+  | 'currency'
+  | 'exchangeRate'
+  | 'unitPrice'
+  | 'quantity'
+  | 'amountIdr';
+
+export interface InvoiceColumn {
+  id: string;
+  label: string;
+  field?: InvoiceColumnField;
+}
+
+export interface InvoiceLineRow {
+  description: string;
+  currency: string;
+  exchangeRate: number;
+  unitPrice: number;
+  quantity: number | string;
+  amountIdr: number;
+  additionalFields?: Record<string, string | number | null>;
+}
+
+export interface InvoiceCategorySection {
+  id: string;
+  title: string;
+  columns?: InvoiceColumn[];
+  lines: InvoiceLineRow[];
+}
+
 export interface Invoice {
   id: string;
   jobId: string;
@@ -267,9 +298,21 @@ export interface Invoice {
   totalPaid: number;
   outstandingBalance: number;
   issueDate: string;
+  sentDate?: string;
   dueDate: string;
   subtotal: number;
   taxAmount: number;
+  vatTaxBase?: number;
+  vatRate?: number;
+  stampFee?: number;
+  inWords?: string;
+  attn?: string;
+  awbNo?: string;
+  pengajuanNo?: string;
+  referenceNote?: string;
+  shipmentHeader?: string;
+  currencyRates?: Record<string, number>;
+  sections?: InvoiceCategorySection[];
   lineItems?: { description: string; amount: number }[];
   status: InvoiceStatus;
   deliveryStatus: 'draft' | 'sent';
@@ -326,10 +369,24 @@ export interface ProcurementRequest {
   createdAt: string;
 }
 
+export type PettyCashCategory =
+  | 'Transport'
+  | 'Konsumsi'
+  | 'ATK'
+  | 'Listrik'
+  | 'Parkir'
+  | 'Pantry'
+  | 'Uang Makan'
+  | 'Lain-lain';
+
+export type PettyCashEntryType = 'kredit' | 'debit';
+
 export interface PettyCashEntry {
   id: string;
   description: string;
   amount: number;
+  entryType?: PettyCashEntryType;
+  category?: PettyCashCategory;
   items?: PettyCashLineItem[];
   expenseDate?: string;
   createdAt: string;
@@ -339,14 +396,29 @@ export interface PettyCashLineItem {
   description: string;
   quantity: number;
   unitPrice: number;
+  category?: PettyCashCategory;
+}
+
+export interface DebitNoteLineItem {
+  description: string;
+  unitPrice: number;
+  quantity: number;
+  amount: number;
 }
 
 export interface DebitNote {
   id: string;
   invoiceId: string;
   invoiceNumber: string;
+  debitNoteNo?: string;
   jobNumber: string;
   customerName: string;
+  attn?: string;
+  awbNo?: string;
+  pengajuanNo?: string;
+  shipmentHeader?: string;
+  stampFee?: number;
+  items?: DebitNoteLineItem[];
   amount: number;
   reason: string;
   createdAt: string;

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { QuotationRateColumn, QuotationRateLine, QuotationRateSections } from '../../types';
 import { getQuotationRateColumns, type QuotationRateSectionKey } from '../../lib/quotationRateColumns';
+import { currencyOptions } from '../../lib/currencies';
 
 const createRateLine = (description = '', uom = '', remarks = ''): QuotationRateLine => ({
   description,
@@ -12,65 +13,6 @@ const createRateLine = (description = '', uom = '', remarks = ''): QuotationRate
   uom,
   remarks,
 });
-
-const currencyOptions: Array<{ code: string; label: string }> = [
-  { code: 'IDR', label: 'Indonesian Rupiah' },
-  { code: 'USD', label: 'US Dollar' },
-  { code: 'EUR', label: 'Euro' },
-  { code: 'GBP', label: 'British Pound' },
-  { code: 'SGD', label: 'Singapore Dollar' },
-  { code: 'CNY', label: 'Chinese Yuan' },
-  { code: 'JPY', label: 'Japanese Yen' },
-  { code: 'MYR', label: 'Malaysian Ringgit' },
-  { code: 'THB', label: 'Thai Baht' },
-  { code: 'HKD', label: 'Hong Kong Dollar' },
-  { code: 'KRW', label: 'South Korean Won' },
-  { code: 'TWD', label: 'Taiwan Dollar' },
-  { code: 'VND', label: 'Vietnamese Dong' },
-  { code: 'PHP', label: 'Philippine Peso' },
-  { code: 'INR', label: 'Indian Rupee' },
-  { code: 'AUD', label: 'Australian Dollar' },
-  { code: 'NZD', label: 'New Zealand Dollar' },
-  { code: 'CAD', label: 'Canadian Dollar' },
-  { code: 'CHF', label: 'Swiss Franc' },
-  { code: 'AED', label: 'UAE Dirham' },
-  { code: 'SAR', label: 'Saudi Riyal' },
-  { code: 'QAR', label: 'Qatari Riyal' },
-  { code: 'KWD', label: 'Kuwaiti Dinar' },
-  { code: 'BHD', label: 'Bahraini Dinar' },
-  { code: 'OMR', label: 'Omani Rial' },
-  { code: 'BND', label: 'Brunei Dollar' },
-  { code: 'PKR', label: 'Pakistani Rupee' },
-  { code: 'BDT', label: 'Bangladeshi Taka' },
-  { code: 'LKR', label: 'Sri Lankan Rupee' },
-  { code: 'NPR', label: 'Nepalese Rupee' },
-  { code: 'KHR', label: 'Cambodian Riel' },
-  { code: 'LAK', label: 'Lao Kip' },
-  { code: 'MMK', label: 'Myanmar Kyat' },
-  { code: 'TRY', label: 'Turkish Lira' },
-  { code: 'ZAR', label: 'South African Rand' },
-  { code: 'BRL', label: 'Brazilian Real' },
-  { code: 'MXN', label: 'Mexican Peso' },
-  { code: 'SEK', label: 'Swedish Krona' },
-  { code: 'NOK', label: 'Norwegian Krone' },
-  { code: 'DKK', label: 'Danish Krone' },
-  { code: 'PLN', label: 'Polish Zloty' },
-  { code: 'CZK', label: 'Czech Koruna' },
-  { code: 'HUF', label: 'Hungarian Forint' },
-  { code: 'RON', label: 'Romanian Leu' },
-  { code: 'BGN', label: 'Bulgarian Lev' },
-  { code: 'RUB', label: 'Russian Ruble' },
-  { code: 'UAH', label: 'Ukrainian Hryvnia' },
-  { code: 'ILS', label: 'Israeli New Shekel' },
-  { code: 'EGP', label: 'Egyptian Pound' },
-  { code: 'NGN', label: 'Nigerian Naira' },
-  { code: 'GHS', label: 'Ghanaian Cedi' },
-  { code: 'KES', label: 'Kenyan Shilling' },
-  { code: 'ARS', label: 'Argentine Peso' },
-  { code: 'CLP', label: 'Chilean Peso' },
-  { code: 'COP', label: 'Colombian Peso' },
-  { code: 'PEN', label: 'Peruvian Sol' },
-];
 
 const uomOptions = [
   'Per Shipment',

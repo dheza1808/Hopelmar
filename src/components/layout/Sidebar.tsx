@@ -51,13 +51,15 @@ export const roleNavItems: Record<
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
     { id: 'billing', label: 'Billing/Invoice', icon: ReceiptText },
-    { id: 'payments', label: 'Pembayaran Masuk', icon: CreditCard },
+    { id: 'debit-notes', label: 'Debit Note', icon: FileText },
+    { id: 'soa', label: 'SOA', icon: FileText },
     { id: 'petty-cash', label: 'Pengeluaran Operasional', icon: Wallet },
   ],
 
   accounting: [
     { id: 'dashboard', label: 'Dashboard Keuangan', icon: LayoutDashboard },
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
+    { id: 'payments', label: 'Pembayaran Masuk', icon: CreditCard },
     { id: 'pnl-data', label: 'Data PNL', icon: BarChart3 },
     { id: 'margin-report', label: 'Laporan Margin', icon: Scale },
   ],
@@ -93,10 +95,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navItems = role ? roleNavItems[role] : [];
 
   return (
-    <aside className="w-[240px] bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-[calc(100vh-60px)] font-['Plus_Jakarta_Sans',sans-serif]">
+    <aside className="flex w-full shrink-0 flex-row items-center border-b border-slate-200 bg-white font-['Plus_Jakarta_Sans',sans-serif] md:min-h-[calc(100vh-60px)] md:w-[240px] md:flex-col md:items-stretch md:border-b-0 md:border-r">
 
       {/* Active Perspective Card */}
-      <div className="px-2.5 pb-0.5 pt-2.5">
+      <div className="hidden px-2.5 pb-0.5 pt-2.5 md:block">
         <div className="p-2.5 bg-slate-50/70 border border-slate-200/80 rounded-xl flex items-center justify-between">
           <div>
             <div className="text-[9px] font-medium text-slate-400 uppercase tracking-wide">
@@ -110,8 +112,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Nav links */}
-      <nav className="min-h-0 flex-1 overflow-y-auto px-3 space-y-1">
-        <div className="space-y-1 pb-4">
+      <nav className="min-w-0 flex-1 overflow-x-auto px-2 md:min-h-0 md:overflow-x-hidden md:overflow-y-auto md:px-3">
+        <div className="flex w-max items-center gap-1 py-2 md:w-auto md:flex-col md:items-stretch md:space-y-1 md:pb-4">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -119,8 +121,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             return (
               <button
                 key={item.id}
+                type="button"
                 onClick={() => handleNavClick(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                className={`flex w-auto shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium transition-colors md:w-full md:gap-3 ${
                   isActive
                     ? 'bg-[#fee2e2] text-[#b91c1c] font-bold'
                     : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -139,13 +142,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       {/* Bottom Logout */}
-      <div className="p-3 border-t border-slate-100">
+      <div className="shrink-0 p-2 md:border-t md:border-slate-100 md:p-3">
         <button
+          type="button"
+          title="Logout"
+          aria-label="Logout"
           onClick={logout}
-          className="w-full py-2 px-3 rounded-lg border border-slate-200 text-[#b91c1c] hover:bg-red-50 text-xs font-bold flex items-center gap-2 transition"
+          className="flex w-auto items-center gap-2 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-bold text-[#b91c1c] transition hover:bg-red-50 md:w-full md:px-3"
         >
           <LogOut className="w-3.5 h-3.5" />
-          <span>Logout</span>
+          <span className="hidden sm:inline">Logout</span>
         </button>
       </div>
     </aside>

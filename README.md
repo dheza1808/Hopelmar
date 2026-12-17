@@ -56,13 +56,14 @@ Username login tidak membedakan huruf besar/kecil. Password tetap password akun 
 
 Customer, quotation, job, dan invoice disinkronkan antar pengguna melalui tabel `workflow_records`; riwayat notifikasi disimpan di `notifications`. Quotation menyimpan RFQ No., Incoterm, dan tabel tarif Ocean Freight, EXW, serta Ocean Import Handling pada payload quotation yang sama. Data ini otomatis tersimpan di Supabase; tidak perlu tabel quotation terpisah. Untuk database yang sudah memakai skema dasar aplikasi, jalankan migrasi berikut di SQL Editor Supabase secara berurutan:
 
-1. `supabase/migrations/20261120_add_push_subscriptions.sql`
-2. `supabase/migrations/20261123_add_notification_history.sql`
-3. `supabase/migrations/20261123_add_push_device_type.sql`
-4. `supabase/migrations/20261123_sync_shared_workflow.sql`
-5. `supabase/migrations/20261123_sync_workflow_extras.sql`
-6. Setelah migrasi workflow selesai, jalankan `supabase/migrations/20261214_align_supabase_roles.sql` untuk menormalkan role lama (termasuk `exim1`/`exim2`) ke role aplikasi dan memperbarui RLS agar hanya memakai role yang berlaku. Jika tabel dokumen legal customer digunakan, jalankan `supabase/migrations/20261120_add_customer_legal_documents.sql` sebelum migrasi ini.
+1. `supabase/migrations/20261123_add_notification_history.sql`
+2. `supabase/migrations/20261123_sync_shared_workflow.sql`
+3. `supabase/migrations/20261123_sync_workflow_extras.sql`
+4. Setelah migrasi workflow selesai, jalankan `supabase/migrations/20261214_align_supabase_roles.sql` untuk menormalkan role lama (termasuk `exim1`/`exim2`) ke role aplikasi dan memperbarui RLS agar hanya memakai role yang berlaku.
+5. Jalankan `supabase/migrations/20261217_remove_browser_push_notifications.sql` untuk menghapus tabel langganan push browser yang tidak lagi digunakan.
+
+Jika tabel dokumen legal customer digunakan, jalankan `supabase/migrations/20261120_add_customer_legal_documents.sql` sebelum migrasi penyelarasan role.
 
 Data tambahan yang disinkronkan mencakup dokumen Job, PNL, vendor dan tagihan vendor, task lapangan, pengadaan, Pengeluaran Operasional, serta debit note. Pengeluaran Operasional mencatat tanggal dan rincian tiap item, menghitung total otomatis, serta menyediakan laporan harian dan bulanan. Data lokal yang sudah ada akan disalin ke Supabase saat pengguna dengan role yang berhak login dan sinkronisasi berhasil.
 
-Jika fitur dokumen legalitas customer digunakan, jalankan juga `supabase/migrations/20261120_add_customer_legal_documents.sql`. Setup notifikasi email ke HP dengan Resend serta pengaturan push browser desktop dijelaskan di [`supabase/EMAIL_NOTIFICATIONS.md`](./supabase/EMAIL_NOTIFICATIONS.md).
+Jika fitur dokumen legalitas customer digunakan, jalankan juga `supabase/migrations/20261120_add_customer_legal_documents.sql`. Setup notifikasi email dijelaskan di [`supabase/EMAIL_NOTIFICATIONS.md`](./supabase/EMAIL_NOTIFICATIONS.md).

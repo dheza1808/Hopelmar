@@ -3,8 +3,10 @@ import {
   AssignedJob,
   CustomerAccount,
   DebitNote,
+  DebitNoteLineItem,
   FieldTask,
   Invoice,
+  InvoiceCategorySection,
   Job,
   JobActivityLog,
   JobDocument,
@@ -12,6 +14,7 @@ import {
   PnlReport,
   PaymentMethod,
   PettyCashEntry,
+  PettyCashEntryType,
   PettyCashLineItem,
   ProcurementRequest,
   Quotation,
@@ -23,11 +26,40 @@ import {
   UserRole,
 } from '../types';
 import {
+  addDaysToIsoDate,
+  extractCreditTermDays,
+  numberToIndonesianWords,
+  toIsoDate,
+} from '../lib/invoiceHelpers';
+import {
   initialCustomerAccounts,
   initialAssignedJobs,
   isSupabaseConfigured,
   supabase,
 } from '../lib/supabase';
+
+export interface InvoiceDraftInput {
+  customerName?: string;
+  jobNo?: string;
+  invoiceNo?: string;
+  issueDate?: string;
+  dueDate?: string;
+  attn?: string;
+  awbNo?: string;
+  pengajuanNo?: string;
+  referenceNote?: string;
+  shipmentHeader?: string;
+  currencyRates?: Record<string, number>;
+  sections?: InvoiceCategorySection[];
+  subtotal?: number;
+  vatTaxBase?: number;
+  vatRate?: number;
+  taxAmount?: number;
+  stampFee?: number;
+  totalSelling?: number;
+  inWords?: string;
+  paymentMethod?: PaymentMethod;
+}
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -75,8 +107,10 @@ interface AuthContextType {
   completeEximWork: (jobId: string, incoterm: string, documentsComplete: boolean, customsDocumentNotes?: string) => void;
   decideAdditionalCost: (jobId: string, hasAdditionalCost: boolean) => void;
   saveAdditionalCost: (jobId: string, amount: number, description?: string) => void;
-  createInvoiceForJob: (jobId: string) => void;
-  sendInvoiceToCustomer: (invoiceId: string) => void;
+  createInvoiceForJob: (jobId: string, draft?: InvoiceDraftInput) => void;
+  createManualInvoice: (draft: InvoiceDraftInput) => void;
+  updateInvoiceDetails: (invoiceId: string, draft: InvoiceDraftInput) => void;
+  sendInvoiceToCustomer: (invoiceId: string, sentDate?: string, dueDate?: string) => void;
   createPnlReport: () => void;
   addVendor: (vendor: Omit<Vendor, 'id'>) => void;
   updateVendorInfo: (vendorId: string, updates: Partial<Pick<Vendor, 'name' | 'picName' | 'country' | 'email' | 'phone' | 'type' | 'contact'>>) => void;
@@ -86,8 +120,21 @@ interface AuthContextType {
   addFieldTask: (task: Omit<FieldTask, 'id' | 'completed'>) => void;
   completeFieldTask: (taskId: string) => void;
   addProcurementRequest: (description: string, amount: number) => void;
-  addPettyCashEntry: (expenseDate: string, items: PettyCashLineItem[]) => void;
-  addDebitNote: (jobId: string, amount: number, reason: string) => void;
+  addPettyCashEntry: (expenseDate: string, items: PettyCashLineItem[], entryType?: PettyCashEntryType) => void;
+  addDebitNote: (
+    jobId: string,
+    amount: number,
+    reason: string,
+    details?: {
+      debitNoteNo?: string;
+      attn?: string;
+      awbNo?: string;
+      pengajuanNo?: string;
+      shipmentHeader?: string;
+      stampFee?: number;
+      items?: DebitNoteLineItem[];
+    },
+  ) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -1009,7 +1056,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   };
 
-  const createInvoiceForJob = (jobId: string) => {
+  const createInvoiceForJob = (jobId: string, draft?: InvoiceDraftInput) => {
     const job = jobs.find((item) => item.id === jobId);
     if (!job || job.workflowStage !== 'ready_for_invoice') {
       throw new Error('Job belum siap dibuatkan invoice.');
@@ -1018,10 +1065,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Invoice untuk job ini sudah dibuat.');
     }
 
-    const today = new Date();
-    const dueDate = new Date(today);
-    dueDate.setDate(dueDate.getDate() + 30);
-    const totalSelling = job.sellingPrice + job.additionalCost;
+    const customer = customers.find((item) => item.id === job.customerId || item.companyName === job.customerName);
+    const todayIso = toIsoDate();
+    const issueDate = draft?.issueDate || todayIso;
+    const termDays = extractCreditTermDays(customer?.creditTerms);
+    const dueDate = draft?.dueDate || addDaysToIsoDate(issueDate, termDays);
     const quotation = quotations.find((item) => item.id === job.quotationId);
     const quotationItems = quotation?.lineItems?.map((item) => ({
       description: item.description,
@@ -1031,40 +1079,68 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       quotationItems?.length
       && quotationItems.reduce((sum, item) => sum + item.amount, 0) === job.sellingPrice,
     );
+
+    const sectionLineItems = draft?.sections?.flatMap((sec) => (
+      sec.lines
+        .filter((line) => line.description.trim() || line.amountIdr > 0)
+        .map((line) => ({
+          description: sec.title ? `${sec.title} · ${line.description || '-'}` : (line.description || '-'),
+          amount: line.amountIdr,
+        }))
+    ));
+
+    const fallbackLineItems = [
+      ...(useQuotationItems
+        ? quotationItems || []
+        : [{
+            description: `${job.serviceType} · ${job.origin} → ${job.destination}`,
+            amount: job.sellingPrice,
+          }]),
+      ...(job.additionalCost > 0
+        ? [{
+            description: job.additionalCostDescription
+              ? `Biaya tambahan: ${job.additionalCostDescription}`
+              : 'Biaya tambahan',
+            amount: job.additionalCost,
+          }]
+        : []),
+    ];
+
+    const lineItems = sectionLineItems?.length ? sectionLineItems : fallbackLineItems;
+    const subtotal = draft?.subtotal ?? (job.sellingPrice + job.additionalCost);
+    const taxAmount = draft?.taxAmount ?? 0;
+    const stampFee = draft?.stampFee ?? 0;
+    const totalSelling = draft?.totalSelling ?? (subtotal + taxAmount + stampFee);
+    const defaultNo = `HOL/INV/${todayIso.slice(2, 4)}/${String(invoices.length + 1).padStart(3, '0')}`;
+
     const invoice: Invoice = {
       id: `inv-${Date.now()}`,
       jobId,
-      invoiceNo: `INV-HPL-${today.getFullYear()}-${String(invoices.length + 1).padStart(4, '0')}`,
+      invoiceNo: draft?.invoiceNo?.trim() || defaultNo,
       jobNo: job.jobNo,
       customerName: job.customerName,
       totalSelling,
       totalPaid: 0,
       outstandingBalance: totalSelling,
-      issueDate: today.toLocaleDateString('id-ID'),
-      dueDate: dueDate.toLocaleDateString('id-ID'),
-      subtotal: totalSelling,
-      taxAmount: 0,
-      lineItems: [
-        ...(useQuotationItems
-          ? quotationItems || []
-          : [{
-              description: `${job.serviceType} · ${job.origin} → ${job.destination}`,
-              amount: job.sellingPrice,
-            }]),
-        ...(job.additionalCost > 0
-          ? [{
-              description: job.additionalCostDescription
-                ? `Biaya tambahan: ${job.additionalCostDescription}`
-                : 'Biaya tambahan',
-              amount: job.additionalCost,
-            }]
-          : []),
-      ],
+      issueDate,
+      dueDate,
+      subtotal,
+      taxAmount,
+      vatTaxBase: draft?.vatTaxBase ?? subtotal,
+      vatRate: draft?.vatRate ?? 0,
+      stampFee,
+      inWords: draft?.inWords?.trim() || numberToIndonesianWords(totalSelling),
+      attn: draft?.attn?.trim() ?? customer?.contactPerson ?? '',
+      awbNo: draft?.awbNo?.trim() ?? job.blNumber ?? '',
+      pengajuanNo: draft?.pengajuanNo?.trim() ?? job.pibAjuNo ?? '',
+      referenceNote: draft?.referenceNote?.trim() || '',
+      shipmentHeader: draft?.shipmentHeader?.trim() || `${job.shipmentType?.toUpperCase() || ''}-${(job.serviceType || job.mode || '').toUpperCase()} . ${job.customerName.toUpperCase()} . ${(job.origin || '').toUpperCase()} - ${(job.destination || '').toUpperCase()}`,
+      currencyRates: draft?.currencyRates,
+      sections: draft?.sections,
+      lineItems,
       status: 'unpaid',
       deliveryStatus: 'draft',
-      paymentMethod: customers.find((customer) => customer.id === job.customerId)?.creditTerms.toLowerCase().includes('cod')
-        ? 'COD'
-        : 'Kredit',
+      paymentMethod: draft?.paymentMethod || (customer?.creditTerms.toLowerCase().includes('cod') ? 'COD' : 'Kredit'),
     };
 
     setInvoices((prev) => [invoice, ...prev]);
@@ -1074,15 +1150,135 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     logActivity(jobId, job.jobNo, `Membuat invoice ${invoice.invoiceNo}`);
   };
 
-  const sendInvoiceToCustomer = (invoiceId: string) => {
-    const invoice = invoices.find((item) => item.id === invoiceId);
-    if (!invoice || invoice.deliveryStatus !== 'draft') {
-      throw new Error('Invoice tidak ditemukan atau sudah dikirim.');
+  const createManualInvoice = (draft: InvoiceDraftInput) => {
+    const customerName = draft.customerName?.trim();
+    if (!customerName) {
+      throw new Error('Nama customer (Bill To) wajib diisi.');
     }
+    const customer = customers.find((item) => item.companyName.toLowerCase() === customerName.toLowerCase());
+    const todayIso = toIsoDate();
+    const issueDate = draft.issueDate || todayIso;
+    const termDays = extractCreditTermDays(customer?.creditTerms);
+    const dueDate = draft.dueDate || addDaysToIsoDate(issueDate, termDays);
+    const sectionLineItems = draft.sections?.flatMap((sec) => (
+      sec.lines
+        .filter((line) => line.description.trim() || line.amountIdr > 0)
+        .map((line) => ({
+          description: sec.title ? `${sec.title} · ${line.description || '-'}` : (line.description || '-'),
+          amount: line.amountIdr,
+        }))
+    )) || [];
+    const subtotal = draft.subtotal ?? sectionLineItems.reduce((sum, item) => sum + item.amount, 0);
+    const taxAmount = draft.taxAmount ?? 0;
+    const stampFee = draft.stampFee ?? 0;
+    const totalSelling = draft.totalSelling ?? (subtotal + taxAmount + stampFee);
+    const defaultNo = `HOL/INV/${todayIso.slice(2, 4)}/${String(invoices.length + 1).padStart(3, '0')}`;
+
+    const invoice: Invoice = {
+      id: `inv-${Date.now()}`,
+      jobId: '',
+      invoiceNo: draft.invoiceNo?.trim() || defaultNo,
+      jobNo: draft.jobNo?.trim() || 'MANUAL',
+      customerName,
+      totalSelling,
+      totalPaid: 0,
+      outstandingBalance: totalSelling,
+      issueDate,
+      dueDate,
+      subtotal,
+      taxAmount,
+      vatTaxBase: draft.vatTaxBase ?? subtotal,
+      vatRate: draft.vatRate ?? 0,
+      stampFee,
+      inWords: draft.inWords?.trim() || numberToIndonesianWords(totalSelling),
+      attn: draft.attn?.trim() ?? customer?.contactPerson ?? '',
+      awbNo: draft.awbNo?.trim() ?? '',
+      pengajuanNo: draft.pengajuanNo?.trim() ?? '',
+      referenceNote: draft.referenceNote?.trim() || '',
+      shipmentHeader: draft.shipmentHeader?.trim() || '',
+      currencyRates: draft.currencyRates,
+      sections: draft.sections,
+      lineItems: sectionLineItems,
+      status: 'unpaid',
+      deliveryStatus: 'draft',
+      paymentMethod: draft.paymentMethod || (customer?.creditTerms.toLowerCase().includes('cod') ? 'COD' : 'Kredit'),
+    };
+
+    setInvoices((prev) => [invoice, ...prev]);
+  };
+
+  const updateInvoiceDetails = (invoiceId: string, draft: InvoiceDraftInput) => {
+    const existing = invoices.find((item) => item.id === invoiceId);
+    if (!existing) throw new Error('Invoice tidak ditemukan.');
+
+    const sectionLineItems = draft.sections?.flatMap((sec) => (
+      sec.lines
+        .filter((line) => line.description.trim() || line.amountIdr > 0)
+        .map((line) => ({
+          description: sec.title ? `${sec.title} · ${line.description || '-'}` : (line.description || '-'),
+          amount: line.amountIdr,
+        }))
+    ));
+
+    const subtotal = draft.subtotal ?? existing.subtotal;
+    const taxAmount = draft.taxAmount ?? existing.taxAmount;
+    const stampFee = draft.stampFee ?? existing.stampFee ?? 0;
+    const totalSelling = draft.totalSelling ?? (subtotal + taxAmount + stampFee);
+    const outstandingBalance = Math.max(0, totalSelling - existing.totalPaid);
+
+    setInvoices((prev) => prev.map((item) => (
+      item.id === invoiceId
+        ? {
+            ...item,
+            invoiceNo: draft.invoiceNo?.trim() || item.invoiceNo,
+            issueDate: draft.issueDate || item.issueDate,
+            dueDate: draft.dueDate || item.dueDate,
+            attn: draft.attn !== undefined ? draft.attn.trim() : item.attn,
+            awbNo: draft.awbNo !== undefined ? draft.awbNo.trim() : item.awbNo,
+            pengajuanNo: draft.pengajuanNo !== undefined ? draft.pengajuanNo.trim() : item.pengajuanNo,
+            referenceNote: draft.referenceNote !== undefined ? draft.referenceNote.trim() : item.referenceNote,
+            shipmentHeader: draft.shipmentHeader !== undefined ? draft.shipmentHeader.trim() : item.shipmentHeader,
+            currencyRates: draft.currencyRates ?? item.currencyRates,
+            sections: draft.sections ?? item.sections,
+            lineItems: sectionLineItems?.length ? sectionLineItems : item.lineItems,
+            subtotal,
+            vatTaxBase: draft.vatTaxBase ?? item.vatTaxBase,
+            vatRate: draft.vatRate ?? item.vatRate,
+            taxAmount,
+            stampFee,
+            totalSelling,
+            outstandingBalance,
+            inWords: draft.inWords?.trim() || numberToIndonesianWords(totalSelling),
+            paymentMethod: draft.paymentMethod ?? item.paymentMethod,
+            status: outstandingBalance === 0 ? 'paid' : item.totalPaid > 0 ? 'partial' : 'unpaid',
+          }
+        : item
+    )));
+    logActivity(existing.jobId, existing.jobNo, `Memperbarui rincian invoice ${draft.invoiceNo?.trim() || existing.invoiceNo}`);
+  };
+
+  const sendInvoiceToCustomer = (invoiceId: string, sentDate?: string, dueDate?: string) => {
+    const invoice = invoices.find((item) => item.id === invoiceId);
+    if (!invoice) {
+      throw new Error('Invoice tidak ditemukan.');
+    }
+    const resolvedSentDate = sentDate || toIsoDate();
+    const customer = customers.find((item) => item.companyName === invoice.customerName);
+    const termDays = extractCreditTermDays(customer?.creditTerms);
+    const resolvedDueDate = dueDate || addDaysToIsoDate(resolvedSentDate, termDays);
     setInvoices((prev) => prev.map((item) => item.id === invoiceId
-      ? { ...item, deliveryStatus: 'sent' }
+      ? {
+          ...item,
+          deliveryStatus: 'sent',
+          sentDate: resolvedSentDate,
+          dueDate: resolvedDueDate,
+        }
       : item));
-    logActivity(invoice.jobId, invoice.jobNo, `Mengirim invoice ${invoice.invoiceNo} ke customer`);
+    logActivity(
+      invoice.jobId,
+      invoice.jobNo,
+      `Mengirim invoice ${invoice.invoiceNo} pada ${resolvedSentDate} (jatuh tempo ${resolvedDueDate})`,
+    );
   };
 
   const createPnlReport = () => {
@@ -1180,19 +1376,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, ...prev]);
   };
 
-  const addPettyCashEntry = (expenseDate: string, items: PettyCashLineItem[]) => {
+  const addPettyCashEntry = (
+    expenseDate: string,
+    items: PettyCashLineItem[],
+    entryType: PettyCashEntryType = 'kredit',
+  ) => {
     const parsedExpenseDate = new Date(expenseDate);
     if (
       Number.isNaN(parsedExpenseDate.getTime())
       || parsedExpenseDate.toISOString().slice(0, 10) !== expenseDate
     ) {
-      throw new Error('Pilih tanggal pengeluaran yang valid.');
+      throw new Error('Pilih tanggal transaksi yang valid.');
     }
 
     const normalizedItems = items.map((item) => ({
       description: item.description.trim(),
       quantity: item.quantity,
       unitPrice: item.unitPrice,
+      category: entryType === 'kredit' ? (item.category || 'Lain-lain') : undefined,
     }));
     if (
       normalizedItems.length === 0
@@ -1205,38 +1406,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         || !Number.isFinite(item.quantity * item.unitPrice)
       ))
     ) {
-      throw new Error('Isi nama barang/jasa, jumlah, dan harga satuan setiap item dengan benar.');
+      throw new Error('Isi keterangan/nama barang/jasa, jumlah, dan nominal setiap item dengan benar.');
     }
     const amount = normalizedItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
     if (!Number.isFinite(amount) || amount <= 0) {
-      throw new Error('Total pengeluaran operasional harus lebih dari nol.');
+      throw new Error('Total transaksi kas kecil harus lebih dari nol.');
     }
     setPettyCashEntries((prev) => [{
       id: `cash-${Date.now()}`,
       description: normalizedItems.map((item) => item.description).join(', '),
       amount,
+      entryType,
+      category: entryType === 'kredit' ? (normalizedItems[0]?.category || 'Lain-lain') : undefined,
       items: normalizedItems,
       expenseDate,
       createdAt: new Date().toLocaleString('id-ID'),
     }, ...prev]);
   };
 
-  const addDebitNote = (jobId: string, amount: number, reason: string) => {
+  const addDebitNote = (
+    jobId: string,
+    amount: number,
+    reason: string,
+    details?: {
+      debitNoteNo?: string;
+      attn?: string;
+      awbNo?: string;
+      pengajuanNo?: string;
+      shipmentHeader?: string;
+      stampFee?: number;
+      items?: DebitNoteLineItem[];
+    },
+  ) => {
     const job = jobs.find((item) => item.id === jobId);
     const invoice = invoices.find((item) => item.jobId === jobId);
     if (!job || job.workflowStage !== 'invoiced' || !invoice) {
       throw new Error('Debit note hanya dapat dibuat untuk job yang sudah memiliki invoice.');
     }
     if (!Number.isFinite(amount) || amount <= 0 || !reason.trim()) throw new Error('Isi alasan dan nominal debit note.');
+    const yearShort = toIsoDate().slice(2, 4);
+    const defaultDnNo = invoice.invoiceNo.includes('/INV/')
+      ? invoice.invoiceNo.replace('/INV/', '/DN/')
+      : `HOL/DN/${yearShort}/${String(debitNotes.length + 1).padStart(3, '0')}`;
     setDebitNotes((prev) => [{
       id: `debit-${Date.now()}`,
       invoiceId: invoice.id,
       invoiceNumber: invoice.invoiceNo,
+      debitNoteNo: details?.debitNoteNo?.trim() || defaultDnNo,
       jobNumber: job.jobNo,
       customerName: job.customerName,
+      attn: details?.attn?.trim() ?? invoice.attn ?? '',
+      awbNo: details?.awbNo?.trim() ?? invoice.awbNo ?? job.blNumber ?? '',
+      pengajuanNo: details?.pengajuanNo?.trim() ?? invoice.pengajuanNo ?? job.pibAjuNo ?? '',
+      shipmentHeader: details?.shipmentHeader?.trim() ?? invoice.shipmentHeader ?? '',
+      stampFee: details?.stampFee ?? 0,
+      items: details?.items,
       amount,
       reason: reason.trim(),
-      createdAt: new Date().toLocaleString('id-ID'),
+      createdAt: toIsoDate(),
     }, ...prev]);
     setInvoices((prev) => prev.map((item) => item.id === invoice.id
       ? {
@@ -1316,6 +1543,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         decideAdditionalCost,
         saveAdditionalCost,
         createInvoiceForJob,
+        createManualInvoice,
+        updateInvoiceDetails,
         sendInvoiceToCustomer,
         createPnlReport,
         addVendor,

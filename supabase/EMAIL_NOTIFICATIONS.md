@@ -48,12 +48,11 @@ Di Supabase Dashboard, buka **Database > Webhooks**, lalu buat webhook baru deng
 
 Ganti `kode-project-anda` di URL dengan Project Ref Supabase yang sama. Pastikan nilai header sama persis dengan webhook secret. Simpan webhook setelah semua kolom terisi.
 
-## 5. Pastikan email pengguna dan notifikasi HP siap
+## 5. Pastikan email pengguna siap
 
 1. Pastikan alamat email setiap pengguna di `public.profiles.email` benar dan dapat menerima email.
 2. Di HP pengguna, masuk ke aplikasi email dengan akun tersebut.
 3. Aktifkan izin notifikasi untuk aplikasi email di pengaturan HP. Pengaturan ini yang membuat email baru muncul sebagai pemberitahuan di HP.
-4. Deploy versi web Hopelmar terbaru agar tampilan pengaturan notifikasi di HP menunjukkan alamat email penerima. API key Resend tetap hanya disimpan di Supabase.
 
 ## 6. Kirim email percobaan
 
@@ -84,15 +83,22 @@ Periksa hal-hal berikut:
 5. Periksa log fungsi `send-email` di Supabase Dashboard dan riwayat pengiriman di Resend.
 6. Periksa folder spam dan izin notifikasi aplikasi email di HP.
 
-## Push browser desktop yang sudah ada
+## Penghapusan push browser
 
-Jika sebelumnya sudah menggunakan `send-push`, deploy ulang fungsi tersebut agar push browser hanya dikirim ke perangkat desktop:
+Push notification browser sudah dihapus dari aplikasi. Jalankan migrasi berikut untuk menghapus data subscription push dari database:
 
-```powershell
-supabase functions deploy send-push
+```text
+supabase/migrations/20261217_remove_browser_push_notifications.sql
 ```
 
-Jangan hapus webhook `send-push` atau VAPID secret yang sudah ada jika push browser desktop masih diperlukan. Pemberitahuan workflow ke HP dikirim melalui webhook email.
+Jika fungsi push pernah dideploy, hapus dari proyek Supabase:
+
+```powershell
+supabase functions delete notify-user
+supabase functions delete send-push
+```
+
+Jika sebelumnya membuat Database Webhook untuk fungsi `send-push`, hapus webhook tersebut dari Supabase Dashboard. Hapus juga secret `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, dan `VAPID_SUBJECT` jika tidak digunakan oleh layanan lain. Notifikasi email dan riwayat notifikasi di aplikasi tetap aktif.
 
 ## Alur notifikasi
 
