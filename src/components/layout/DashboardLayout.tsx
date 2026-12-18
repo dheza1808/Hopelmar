@@ -47,6 +47,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     );
   }, [activeTab, user?.id]);
 
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [activeTab]);
+
   return (
     <div className="min-h-screen bg-[#f8fafc] flex flex-col font-['Plus_Jakarta_Sans',sans-serif] antialiased">
       <Navbar 

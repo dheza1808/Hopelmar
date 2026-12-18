@@ -6,6 +6,7 @@ import { EximPage } from '../exim/EximPage';
 import { InvoicingPage } from '../invoicing/InvoicingPage';
 import { SalesMarketingPage } from '../sales-marketing/SalesMarketingPage';
 import { SalesSupportPage } from '../support/SalesSupportPage';
+import { SuperAdminPage } from '../super-admin/SuperAdminPage';
 import type { RolePageViews } from './rolePageTypes';
 
 interface RolePageContentProps {
@@ -25,12 +26,7 @@ export const RolePageContent: React.FC<RolePageContentProps> = ({ role, activeTa
     case 'exim':
       return <EximPage activeTab={activeTab} views={views} />;
     case 'accounting':
-      return <AccountingPage activeTab={activeTab} views={views} />;
-    case 'bod':
-      return activeTab === 'business-monitoring'
-        ? <BusinessMonitoringPage />
-        : <>{views.dashboard()}</>;
     case 'admin_invoice':
-      return <InvoicingPage activeTab={activeTab} views={views} />;
+      return <InvoicingPage role={role} activeTab={activeTab} views={views} />;
   }
 };
