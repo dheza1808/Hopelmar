@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { ExternalLink, LoaderCircle, Trash2, UploadCloud } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Archive, Edit3, ExternalLink, LoaderCircle, UploadCloud } from 'lucide-react';
 import type { UserProfile } from '../../types';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { uploadFileToCloudinary } from '../../lib/cloudinaryStorage';
+import { Modal } from './Modal';
 
 const documentTypes = [
   { value: 'npwp_company', label: 'NPWP perusahaan' },
@@ -21,6 +22,15 @@ interface CustomerLegalDocument {
   document_name: string;
   file_path: string;
   created_at: string;
+}
+
+interface CustomerDocumentArchive {
+  id: string;
+  customer_document_id: string;
+  document_type: CustomerDocumentType;
+  document_name: string;
+  file_path: string;
+  replaced_at: string;
 }
 
 interface CustomerLegalDocumentsProps {
@@ -45,6 +55,12 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
   const [otherDocumentName, setOtherDocumentName] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
+  const [documentToUpdate, setDocumentToUpdate] = useState<CustomerLegalDocument | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [documentArchives, setDocumentArchives] = useState<CustomerDocumentArchive[]>([]);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveError, setArchiveError] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -107,25 +123,50 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
       const name = documentType === 'other'
         ? otherDocumentName.trim()
         : documentTypes.find((item) => item.value === documentType)?.label || documentType;
-      const { data, error: recordError } = await supabase
-        .from('customer_documents')
-        .insert({
-          customer_key: customerKey,
-          document_type: documentType,
-          document_name: name,
-          file_path: fileUrl,
-          uploaded_by: user.id,
-        })
-        .select('id, document_type, document_name, file_path, created_at')
-        .single();
-      if (recordError) throw recordError;
+      if (documentToUpdate) {
+        const { data, error: recordError } = await supabase
+          .from('customer_documents')
+          .update({
+            document_type: documentType,
+            document_name: name,
+            file_path: fileUrl,
+            uploaded_by: user.id,
+          })
+          .eq('id', documentToUpdate.id)
+          .select('id, document_type, document_name, file_path, created_at')
+          .single();
+        if (recordError) throw recordError;
 
-      setDocuments((current) => {
-        const next = [data as CustomerLegalDocument, ...current];
-        if (customerId) onLegalityChange?.(customerId, next.length > 0);
-        if (customerId) onDocumentCountChange?.(customerId, next.length);
-        return next;
-      });
+        setDocuments((current) => current.map((item) =>
+          item.id === documentToUpdate.id ? data as CustomerLegalDocument : item
+        ));
+        if (archiveOpen) {
+          setArchiveOpen(false);
+          setDocumentArchives([]);
+          setArchiveError('');
+        }
+        setDocumentToUpdate(null);
+      } else {
+        const { data, error: recordError } = await supabase
+          .from('customer_documents')
+          .insert({
+            customer_key: customerKey,
+            document_type: documentType,
+            document_name: name,
+            file_path: fileUrl,
+            uploaded_by: user.id,
+          })
+          .select('id, document_type, document_name, file_path, created_at')
+          .single();
+        if (recordError) throw recordError;
+
+        setDocuments((current) => {
+          const next = [data as CustomerLegalDocument, ...current];
+          if (customerId) onLegalityChange?.(customerId, next.length > 0);
+          if (customerId) onDocumentCountChange?.(customerId, next.length);
+          return next;
+        });
+      }
       setFile(null);
       setOtherDocumentName('');
       form.reset();
@@ -157,25 +198,41 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
     }
   };
 
-  const deleteDocument = async (item: CustomerLegalDocument) => {
-    if (!window.confirm(`Hapus dokumen "${item.document_name}"?`)) return;
-
+  const selectDocumentToUpdate = (item: CustomerLegalDocument) => {
+    formRef.current?.reset();
+    setDocumentToUpdate(item);
+    setDocumentType(item.document_type);
+    setOtherDocumentName(item.document_type === 'other' ? item.document_name : '');
+    setFile(null);
     setErrorMessage('');
-    try {
-      const { error: recordError } = await supabase
-        .from('customer_documents')
-        .delete()
-        .eq('id', item.id);
-      if (recordError) throw recordError;
+  };
 
-      setDocuments((current) => {
-        const next = current.filter((document) => document.id !== item.id);
-        if (customerId) onLegalityChange?.(customerId, next.length > 0);
-        if (customerId) onDocumentCountChange?.(customerId, next.length);
-        return next;
-      });
+  const cancelDocumentUpdate = () => {
+    setDocumentToUpdate(null);
+    setDocumentType('npwp_company');
+    setOtherDocumentName('');
+    setFile(null);
+    setErrorMessage('');
+    formRef.current?.reset();
+  };
+
+  const openDocumentArchive = async () => {
+    setArchiveOpen(true);
+    setDocumentArchives([]);
+    setArchiveLoading(true);
+    setArchiveError('');
+    try {
+      const { data, error } = await supabase
+        .from('customer_document_archives')
+        .select('id, customer_document_id, document_type, document_name, file_path, replaced_at')
+        .eq('customer_key', customerKey)
+        .order('replaced_at', { ascending: false });
+      if (error) throw error;
+      setDocumentArchives((data || []) as CustomerDocumentArchive[]);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? `Dokumen gagal dihapus: ${error.message}` : 'Dokumen gagal dihapus.');
+      setArchiveError(error instanceof Error ? `Riwayat dokumen gagal dimuat: ${error.message}` : 'Riwayat dokumen gagal dimuat.');
+    } finally {
+      setArchiveLoading(false);
     }
   };
 
@@ -185,21 +242,23 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
         {loading ? (
           <p className="flex items-center gap-2 text-[10px] text-slate-500"><LoaderCircle className="h-3.5 w-3.5 animate-spin" /> Memuat dokumen...</p>
         ) : documents.length ? documents.map((item) => (
-          <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-2.5">
-            <div>
-              <p className="text-[11px] font-bold text-slate-800">{item.document_name}</p>
-              <p className="mt-0.5 text-[10px] text-slate-500">
-                {documentTypes.find((type) => type.value === item.document_type)?.label || 'Lainnya'}
-                {' · '}{new Date(item.created_at).toLocaleDateString('id-ID')}
-              </p>
-            </div>
-            <div className="flex items-center gap-1">
-              <button type="button" onClick={() => void openDocument(item.file_path)} className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-bold text-blue-700 hover:bg-blue-50">
-                <ExternalLink className="h-3 w-3" /> Buka
-              </button>
-              <button type="button" onClick={() => void deleteDocument(item)} className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-[10px] font-bold text-red-700 hover:bg-red-50">
-                <Trash2 className="h-3 w-3" /> Hapus
-              </button>
+          <div key={item.id} className="space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-2.5">
+              <div>
+                <p className="text-[11px] font-bold text-slate-800">{item.document_name}</p>
+                <p className="mt-0.5 text-[10px] text-slate-500">
+                  {documentTypes.find((type) => type.value === item.document_type)?.label || 'Lainnya'}
+                  {' · '}{new Date(item.created_at).toLocaleDateString('id-ID')}
+                </p>
+              </div>
+              <div className="flex items-center gap-1">
+                <button type="button" onClick={() => void openDocument(item.file_path)} className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-bold text-blue-700 hover:bg-blue-50">
+                  <ExternalLink className="h-3 w-3" /> Buka
+                </button>
+                <button type="button" disabled={uploading} onClick={() => selectDocumentToUpdate(item)} className="inline-flex items-center gap-1 rounded border border-amber-200 px-2 py-1 text-[10px] font-bold text-amber-800 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50">
+                  <Edit3 className="h-3 w-3" /> Update
+                </button>
+              </div>
             </div>
           </div>
         )) : (
@@ -207,8 +266,23 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
             Belum ada dokumen legalitas untuk customer ini.
           </p>
         )}
+        <div className="flex justify-end">
+          <button
+            type="button"
+            disabled={archiveLoading}
+            onClick={() => void openDocumentArchive()}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[9px] font-bold tracking-wide text-violet-700 hover:bg-violet-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Archive className="h-3 w-3" /> ARSIP
+          </button>
+        </div>
       </div>
-      <form onSubmit={handleUpload} className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-1">
+      <form ref={formRef} onSubmit={handleUpload} className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-1">
+        {documentToUpdate && (
+          <p className="text-[10px] font-semibold text-blue-700 sm:col-span-2 lg:col-span-1">
+            Memperbarui dokumen: {documentToUpdate.document_name}
+          </p>
+        )}
         <label className="text-[10px] font-bold text-slate-700">
           Jenis dokumen
           <select value={documentType} onChange={(event) => setDocumentType(event.target.value as CustomerDocumentType)} className="mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-[11px]">
@@ -227,11 +301,49 @@ export const CustomerLegalDocuments: React.FC<CustomerLegalDocumentsProps> = ({
         </label>
         <button type="submit" disabled={uploading || !isSupabaseConfigured} className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50">
           {uploading ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <UploadCloud className="h-3 w-3" />}
-          Simpan dokumen
+          {documentToUpdate ? 'Update dokumen' : 'Simpan dokumen'}
         </button>
+        {documentToUpdate && (
+          <button type="button" onClick={cancelDocumentUpdate} className="rounded-lg border border-slate-300 px-3 py-2 text-[10px] font-bold text-slate-600 hover:bg-white">
+            Batal
+          </button>
+        )}
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] text-amber-800 sm:col-span-2 lg:col-span-1">
+          NB: Jika ada perubahan dokumen, silakan update.
+        </p>
         {!isSupabaseConfigured && <p className="text-[10px] text-amber-700">Supabase belum dikonfigurasi.</p>}
       </form>
       {errorMessage && <p role="alert" className="rounded bg-red-50 p-2 text-[10px] text-red-700 lg:col-span-2">{errorMessage}</p>}
+      <Modal isOpen={archiveOpen} onClose={() => setArchiveOpen(false)} title="Arsip dokumen" maxWidth="2xl">
+        {archiveLoading ? (
+          <p className="flex items-center gap-2 text-sm text-slate-500">
+            <LoaderCircle className="h-4 w-4 animate-spin" /> Memuat arsip...
+          </p>
+        ) : archiveError ? (
+          <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{archiveError}</p>
+        ) : documentArchives.length ? (
+          <ul className="space-y-2">
+            {documentArchives.map((archive) => (
+              <li key={archive.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-800">{archive.document_name}</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {documentTypes.find((type) => type.value === archive.document_type)?.label || 'Lainnya'}
+                    {' · Diganti '}{new Date(archive.replaced_at).toLocaleString('id-ID')}
+                  </p>
+                </div>
+                <button type="button" onClick={() => void openDocument(archive.file_path)} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-100 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-50">
+                  <ExternalLink className="h-3.5 w-3.5" /> Buka
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-500">
+            Belum ada riwayat dokumen yang diganti.
+          </p>
+        )}
+      </Modal>
     </div>
   );
 };

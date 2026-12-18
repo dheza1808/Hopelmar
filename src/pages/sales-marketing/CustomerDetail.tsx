@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { uploadFileToCloudinary } from '../../lib/cloudinaryStorage';
@@ -20,7 +20,6 @@ import {
   UploadCloud,
   ExternalLink,
   LoaderCircle,
-  Trash2,
 } from 'lucide-react';
 
 const customerDocumentTypes = [
@@ -67,6 +66,8 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
   const [otherDocumentName, setOtherDocumentName] = useState('');
   const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [documentError, setDocumentError] = useState('');
+  const [documentToUpdate, setDocumentToUpdate] = useState<CustomerLegalDocument | null>(null);
+  const documentFormRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -128,24 +129,44 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
       const documentName = documentType === 'other'
         ? otherDocumentName.trim()
         : customerDocumentTypes.find((item) => item.value === documentType)?.label || documentType;
-      const { data, error: recordError } = await supabase
-        .from('customer_documents')
-        .insert({
-          customer_key: customer.accountCode,
-          document_type: documentType,
-          document_name: documentName,
-          file_path: fileUrl,
-          uploaded_by: user.id,
-        })
-        .select('id, customer_key, document_type, document_name, file_path, created_at')
-        .single();
-      if (recordError) throw recordError;
+      if (documentToUpdate) {
+        const { data, error: recordError } = await supabase
+          .from('customer_documents')
+          .update({
+            document_type: documentType,
+            document_name: documentName,
+            file_path: fileUrl,
+            uploaded_by: user.id,
+          })
+          .eq('id', documentToUpdate.id)
+          .select('id, customer_key, document_type, document_name, file_path, created_at')
+          .single();
+        if (recordError) throw recordError;
 
-      setCustomerDocuments((current) => {
-        const next = [data as CustomerLegalDocument, ...current];
-        if (customer?.id) updateCustomerLegalStatus(customer.id, next.length > 0);
-        return next;
-      });
+        setCustomerDocuments((current) => current.map((item) =>
+          item.id === documentToUpdate.id ? data as CustomerLegalDocument : item
+        ));
+        setDocumentToUpdate(null);
+      } else {
+        const { data, error: recordError } = await supabase
+          .from('customer_documents')
+          .insert({
+            customer_key: customer.accountCode,
+            document_type: documentType,
+            document_name: documentName,
+            file_path: fileUrl,
+            uploaded_by: user.id,
+          })
+          .select('id, customer_key, document_type, document_name, file_path, created_at')
+          .single();
+        if (recordError) throw recordError;
+
+        setCustomerDocuments((current) => {
+          const next = [data as CustomerLegalDocument, ...current];
+          if (customer?.id) updateCustomerLegalStatus(customer.id, next.length > 0);
+          return next;
+        });
+      }
       setDocumentFile(null);
       setOtherDocumentName('');
       form.reset();
@@ -177,25 +198,22 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
     }
   };
 
-  const handleDeleteCustomerDocument = async (item: CustomerLegalDocument) => {
-    if (!window.confirm(`Hapus dokumen "${item.document_name}"?`)) return;
-
+  const handleSelectDocumentToUpdate = (item: CustomerLegalDocument) => {
+    documentFormRef.current?.reset();
+    setDocumentToUpdate(item);
+    setDocumentType(item.document_type);
+    setOtherDocumentName(item.document_type === 'other' ? item.document_name : '');
+    setDocumentFile(null);
     setDocumentError('');
-    try {
-      const { error: recordError } = await supabase
-        .from('customer_documents')
-        .delete()
-        .eq('id', item.id);
-      if (recordError) throw recordError;
+  };
 
-      setCustomerDocuments((current) => {
-        const next = current.filter((document) => document.id !== item.id);
-        if (customer?.id) updateCustomerLegalStatus(customer.id, next.length > 0);
-        return next;
-      });
-    } catch (error) {
-      setDocumentError(error instanceof Error ? `Dokumen gagal dihapus: ${error.message}` : 'Dokumen gagal dihapus.');
-    }
+  const handleCancelDocumentUpdate = () => {
+    setDocumentToUpdate(null);
+    setDocumentType('npwp_company');
+    setOtherDocumentName('');
+    setDocumentFile(null);
+    setDocumentError('');
+    documentFormRef.current?.reset();
   };
 
   // Specific job history for Alfamart as shown in Figma Image 4
@@ -432,10 +450,11 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleDeleteCustomerDocument(item)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-[10px] font-bold text-red-700 hover:bg-red-50"
+                    disabled={documentUploading}
+                    onClick={() => handleSelectDocumentToUpdate(item)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-200 px-2.5 py-1.5 text-[10px] font-bold text-amber-800 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <Trash2 className="h-3 w-3" /> Hapus
+                    <Edit3 className="h-3 w-3" /> Update
                   </button>
                 </div>
               </div>
@@ -445,7 +464,12 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
               </p>
             )}
           </div>
-          <form onSubmit={handleUploadCustomerDocument} className="space-y-3 rounded-lg bg-slate-50 p-3">
+          <form ref={documentFormRef} onSubmit={handleUploadCustomerDocument} className="space-y-3 rounded-lg bg-slate-50 p-3">
+            {documentToUpdate && (
+              <p className="text-[11px] font-semibold text-blue-700">
+                Memperbarui dokumen: {documentToUpdate.document_name}
+              </p>
+            )}
             <label className="block text-[11px] font-bold text-slate-700">
               Jenis dokumen
               <select
@@ -484,8 +508,20 @@ export const CustomerDetail: React.FC<CustomerDetailProps> = ({
               className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-xs font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {documentUploading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <UploadCloud className="h-3.5 w-3.5" />}
-              Simpan dokumen customer
+              {documentToUpdate ? 'Update dokumen' : 'Simpan dokumen customer'}
             </button>
+            {documentToUpdate && (
+              <button
+                type="button"
+                onClick={handleCancelDocumentUpdate}
+                className="ml-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-white"
+              >
+                Batal
+              </button>
+            )}
+            <p className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] text-amber-800">
+              NB: Jika ada perubahan dokumen, silakan update.
+            </p>
             {!isSupabaseConfigured && <p className="text-[10px] text-amber-700">Supabase belum dikonfigurasi.</p>}
           </form>
         </div>

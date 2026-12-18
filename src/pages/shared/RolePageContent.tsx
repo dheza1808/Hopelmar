@@ -1,5 +1,7 @@
 import React from 'react';
 import type { UserRole } from '../../types';
+import { AccountingPage } from '../accounting/AccountingPage';
+import { BusinessMonitoringPage } from '../accounting/BusinessMonitoringPage';
 import { EximPage } from '../exim/EximPage';
 import { InvoicingPage } from '../invoicing/InvoicingPage';
 import { SalesMarketingPage } from '../sales-marketing/SalesMarketingPage';
@@ -23,7 +25,12 @@ export const RolePageContent: React.FC<RolePageContentProps> = ({ role, activeTa
     case 'exim':
       return <EximPage activeTab={activeTab} views={views} />;
     case 'accounting':
+      return <AccountingPage activeTab={activeTab} views={views} />;
+    case 'bod':
+      return activeTab === 'business-monitoring'
+        ? <BusinessMonitoringPage />
+        : <>{views.dashboard()}</>;
     case 'admin_invoice':
-      return <InvoicingPage role={role} activeTab={activeTab} views={views} />;
+      return <InvoicingPage activeTab={activeTab} views={views} />;
   }
 };

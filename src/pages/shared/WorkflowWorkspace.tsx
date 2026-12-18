@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { roleNavItems } from '../../components/layout/Sidebar';
 import { useAuth } from '../../context/AuthContext';
-import { CustomerAccount, DebitNoteLineItem, Invoice, Job, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
-import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ClipboardList, Clock3, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Printer, Search, Send, Trash2, Truck, Users, Wallet } from 'lucide-react';
+import { CustomerAccount, DebitNote, DebitNoteLineItem, Invoice, Job, JobCustomsDocumentEntry, JobDocumentType, JobStatus, JobWorkflowStage, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
+import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ChevronDown, ClipboardList, Clock3, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Plus, Printer, Search, Trash2, Truck, Users, Wallet, X } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { getQuotationRateColumns, getQuotationRateValues } from '../../lib/quotationRateColumns';
 import {
@@ -17,6 +17,9 @@ import {
   printSoaDocument,
 } from '../../lib/printDocument';
 import { downloadPettyCashExcel } from '../../lib/exportPettyCashExcel';
+import { downloadExcel } from '../../lib/exportBusinessMonitoringExcel';
+import { getJobAdditionalCostHistory } from '../../lib/jobAdditionalCostHistory';
+import { getJobCustomsDocumentHistory } from '../../lib/jobCustomsDocumentHistory';
 import { clearLastSubmittedFormDraft } from '../../lib/formDrafts';
 import {
   PETTY_CASH_CATEGORIES,
@@ -33,8 +36,15 @@ import { createDefaultQuotationRateSections, QuotationRateEditor } from '../../c
 import { RolePageContent } from './RolePageContent';
 import type { RolePageViews } from './rolePageTypes';
 import type { WorkspaceNotification, WorkspaceSearchResult } from '../../components/layout/Navbar';
+import { getQuotationRevisionHistoryChanges } from '../../lib/quotationRevisionChanges';
 
 const currency = (amount: number) => `Rp ${amount.toLocaleString('id-ID')}`;
+const getCreatedAtTimestamp = (value?: string, fallback?: string) => {
+  const timestamp = Date.parse(value || '');
+  if (!Number.isNaN(timestamp)) return timestamp;
+  const fallbackTimestamp = Date.parse(fallback || '');
+  return Number.isNaN(fallbackTimestamp) ? 0 : fallbackTimestamp;
+};
 const getLocalDateString = (date = new Date()) => (
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 );
@@ -67,6 +77,29 @@ const formatExpenseDate = (date: string) => {
 };
 const incotermOptions = ['EXW', 'FCA', 'CPT', 'CIP', 'DAP', 'DDU', 'DDP', 'FAS', 'FOB', 'CFR', 'CIF'];
 const JOB_HISTORY_PAGE_SIZE = 10;
+type ExtraCostDraftItem = {
+  id: string;
+  amount: string;
+  description: string;
+};
+const createExtraCostDraftItem = (): ExtraCostDraftItem => ({
+  id: `extra-cost-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  amount: '',
+  description: '',
+});
+const formatHistoryTimestamp = (value: string) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value || 'Tanggal tidak tercatat' : date.toLocaleString('id-ID');
+};
+type CustomsDocumentDraft = Pick<JobCustomsDocumentEntry, 'documentNumber' | 'documentName' | 'issuedAt'> & {
+  id: string;
+};
+const createCustomsDocumentDraft = (): CustomsDocumentDraft => ({
+  id: `customs-document-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  documentNumber: '',
+  documentName: '',
+  issuedAt: '',
+});
 type QuotationFormState = {
   customerId: string;
   manualCustomerName: string;
@@ -320,9 +353,11 @@ const roleTitles = {
   exim: 'Exim',
   admin_invoice: 'Admin Invoice',
   accounting: 'Accounting',
+  bod: 'BOD',
 } as const;
 
 const quotationStageLabels: Record<Quotation['workflowStage'], string> = {
+  draft: 'Draft',
   customer_review: 'Menunggu keputusan customer',
   revision_requested: 'Menunggu revisi quotation',
   legality_check: 'Perlu cek legalitas PT',
@@ -338,6 +373,10 @@ const jobStageLabels: Record<JobWorkflowStage, string> = {
   ready_for_invoice: 'Selesai · menunggu invoice',
   invoiced: 'Invoice telah dibuat',
 };
+
+const isAwaitingAdditionalCostDecision = (job: Job) => (
+  job.workflowStage === 'needs_extra_cost_decision' && job.additionalCostReviewCompleted !== true
+);
 
 const shipmentStatusLabels: Record<JobStatus, string> = {
   draft: 'Persiapan / Draft',
@@ -362,7 +401,7 @@ const getJobStatusBadge = (job: Job): { pill: string; dot: string } => {
   if (job.workflowStage === 'ready_for_invoice') {
     return { pill: 'border-yellow-300 bg-yellow-50 text-yellow-800', dot: 'bg-yellow-500' };
   }
-  if (job.workflowStage === 'needs_extra_cost_decision') {
+  if (isAwaitingAdditionalCostDecision(job)) {
     return { pill: 'border-red-200 bg-red-50 text-red-700', dot: 'bg-red-500' };
   }
   if (job.workflowStage === 'support_extra_cost') {
@@ -386,13 +425,14 @@ const getJobStatusBadge = (job: Job): { pill: string; dot: string } => {
 };
 
 const jobNextStep = (job: Job, outstandingBalance: number | undefined) => {
+  if (isAwaitingAdditionalCostDecision(job)) return 'Sales Support konfirmasi biaya tambahan';
   switch (job.workflowStage) {
     case 'legacy':
       return 'Lengkapi detail dan status job';
     case 'exim_work':
       return 'Exim melengkapi dokumen dan Incoterm';
     case 'needs_extra_cost_decision':
-      return 'Sales Support konfirmasi biaya tambahan';
+      return 'Keputusan biaya tambahan sudah dicatat';
     case 'support_extra_cost':
       return 'Sales Support input nominal biaya tambahan';
     case 'ready_for_invoice':
@@ -414,7 +454,7 @@ const isJobDone = (job: Job) => (
 );
 
 const isJobWaitingForFollowUp = (job: Job) => (
-  !isJobDone(job) && ['needs_extra_cost_decision', 'support_extra_cost'].includes(job.workflowStage)
+  !isJobDone(job) && (isAwaitingAdditionalCostDecision(job) || job.workflowStage === 'support_extra_cost')
 );
 
 const isJobInProgress = (job: Job) => !isJobDone(job) && !isJobWaitingForFollowUp(job);
@@ -440,6 +480,44 @@ const EmptyState: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center text-xs text-slate-500">
     {children}
   </p>
+);
+
+const WORKSPACE_LIST_PAGE_SIZE = 10;
+
+const PaginationControls: React.FC<{
+  page: number;
+  pageCount: number;
+  totalItems: number;
+  pageSize: number;
+  itemLabel: string;
+  onPageChange: (page: number) => void;
+}> = ({ page, pageCount, totalItems, pageSize, itemLabel, onPageChange }) => (
+  pageCount > 1 ? (
+    <div className="mt-4 flex flex-col gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+      <span>
+        Menampilkan <strong>{(page - 1) * pageSize + 1}</strong>–<strong>{Math.min(page * pageSize, totalItems)}</strong> dari <strong>{totalItems}</strong> {itemLabel}
+      </span>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={page === 1}
+          onClick={() => onPageChange(Math.max(1, page - 1))}
+          className="rounded border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          ← Sebelumnya
+        </button>
+        <span className="px-2">Hal {page} / {pageCount}</span>
+        <button
+          type="button"
+          disabled={page === pageCount}
+          onClick={() => onPageChange(Math.min(pageCount, page + 1))}
+          className="rounded border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Berikutnya →
+        </button>
+      </div>
+    </div>
+  ) : null
 );
 
 const CustomerOption: React.FC<{ customer: CustomerAccount }> = ({ customer }) => (
@@ -552,6 +630,8 @@ export const WorkflowWorkspace: React.FC = () => {
     debitNotes,
     activityLogs,
     addQuotation,
+    updateQuotationDetails,
+    sendQuotationToSupport,
     recordCustomerApproval,
     requestQuotationRevision,
     reviseQuotation,
@@ -560,12 +640,13 @@ export const WorkflowWorkspace: React.FC = () => {
     createJobFromQuotation,
     updateJobShipmentInfo,
     completeEximWork,
+    addCustomsDocumentsToJob,
     decideAdditionalCost,
+    cancelAdditionalCostEntry,
     saveAdditionalCost,
     createInvoiceForJob,
     createManualInvoice,
     updateInvoiceDetails,
-    sendInvoiceToCustomer,
     createPnlReport,
     addCustomer,
     addVendor,
@@ -578,7 +659,6 @@ export const WorkflowWorkspace: React.FC = () => {
     addDebitNote,
     addDocument,
     updateDocumentStatus,
-    updateInvoiceStatus,
   } = useAuth();
   const [activeTab, setActiveTab] = useState(() => {
     if (!user?.id || !userRole) return 'dashboard';
@@ -598,6 +678,7 @@ export const WorkflowWorkspace: React.FC = () => {
   const [jobHistoryQuickFilter, setJobHistoryQuickFilter] = useState<'all' | 'in-progress' | 'follow-up' | 'done'>('all');
   const [jobHistoryPreset, setJobHistoryPreset] = useState<'all' | 'active' | 'in-progress'>('all');
   const [pendingQuotationFilter, setPendingQuotationFilter] = useState(false);
+  const [quotationListPage, setQuotationListPage] = useState(1);
   const [jobHistoryPage, setJobHistoryPage] = useState(1);
   const [expandedCustomerDocuments, setExpandedCustomerDocuments] = useState<Set<string>>(new Set());
   const [globalSearch, setGlobalSearch] = useState('');
@@ -620,26 +701,31 @@ export const WorkflowWorkspace: React.FC = () => {
   const [supportJobModeFilter, setSupportJobModeFilter] = useState<'all' | 'sea' | 'air'>('all');
   const [supportJobTypeFilter, setSupportJobTypeFilter] = useState<'all' | 'Export' | 'Import'>('all');
   const [supportJobPage, setSupportJobPage] = useState(1);
+  const [readyQuotationPage, setReadyQuotationPage] = useState(1);
+  const [additionalCostHistoryPage, setAdditionalCostHistoryPage] = useState(1);
+  const [vendorPage, setVendorPage] = useState(1);
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerLegalFilter, setCustomerLegalFilter] = useState<'all' | 'verified' | 'unverified'>('all');
   const [customerDocumentCounts, setCustomerDocumentCounts] = useState<Record<string, number>>({});
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'all' | 'unpaid' | 'overdue' | 'paid'>('all');
-  const [selectedBillingSummary, setSelectedBillingSummary] = useState<'readyJobs' | 'totalInvoices' | 'unpaidInvoices' | 'outstanding' | null>(null);
+  const [adminInvoicePage, setAdminInvoicePage] = useState(1);
   const [isManualInvoiceModalOpen, setIsManualInvoiceModalOpen] = useState(false);
   const [invoiceFromMonth, setInvoiceFromMonth] = useState('');
   const [invoiceToMonth, setInvoiceToMonth] = useState('');
   const [invoiceCustomerFilter, setInvoiceCustomerFilter] = useState('all');
   const [invoiceSearch, setInvoiceSearch] = useState('');
-  const [invoiceSortField, setInvoiceSortField] = useState<'totalSelling' | 'totalPaid' | 'outstandingBalance'>('outstandingBalance');
+  const [invoiceSortField, setInvoiceSortField] = useState<'newest' | 'totalSelling' | 'totalPaid' | 'outstandingBalance'>('newest');
   const [invoiceSortDirection, setInvoiceSortDirection] = useState<'asc' | 'desc'>('desc');
   const [expandedInvoiceId, setExpandedInvoiceId] = useState<string | null>(null);
   const [manualInvoiceResetKey, setManualInvoiceResetKey] = useState(0);
   const [invoiceEditorTarget, setInvoiceEditorTarget] = useState<{ mode: 'create'; job: Job } | { mode: 'edit'; invoice: Invoice } | null>(null);
-  const [sendInvoiceTarget, setSendInvoiceTarget] = useState<Invoice | null>(null);
-  const [sendInvoiceDate, setSendInvoiceDate] = useState(getLocalDateString());
-  const [sendInvoiceDueDate, setSendInvoiceDueDate] = useState(getLocalDateString());
   const [soaCustomerFilter, setSoaCustomerFilter] = useState('');
   const [soaAsOfDate, setSoaAsOfDate] = useState(getLocalDateString());
+  const [soaPage, setSoaPage] = useState(1);
+  const [soaStatusFilter, setSoaStatusFilter] = useState<'all' | 'overdue' | 'current'>('all');
+  const [soaFromMonth, setSoaFromMonth] = useState('');
+  const [soaToMonth, setSoaToMonth] = useState('');
+  const [soaSearch, setSoaSearch] = useState('');
   const [soaAttnOverride, setSoaAttnOverride] = useState('');
   const [salesPnlDate, setSalesPnlDate] = useState('');
   const [salesPnlMarginFilter, setSalesPnlMarginFilter] = useState<'all' | 'profit' | 'loss'>('all');
@@ -647,6 +733,11 @@ export const WorkflowWorkspace: React.FC = () => {
   const [salesPnlSalesFilter, setSalesPnlSalesFilter] = useState('all');
   const [salesPnlSearch, setSalesPnlSearch] = useState('');
   const [quotationConfirmationOpen, setQuotationConfirmationOpen] = useState(false);
+  const [quotationConfirmationAction, setQuotationConfirmationAction] = useState<'keep' | 'draft' | 'send_to_support'>('send_to_support');
+  const [quotationToSendId, setQuotationToSendId] = useState<string | null>(null);
+  const [editingQuotationId, setEditingQuotationId] = useState<string | null>(null);
+  const [selectedQuotationHistoryId, setSelectedQuotationHistoryId] = useState<string | null>(null);
+  const quotationFormElementRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -817,11 +908,12 @@ export const WorkflowWorkspace: React.FC = () => {
     incoterm: '',
     rateSections: createDefaultQuotationRateSections(),
   });
-  const [incoterms, setIncoterms] = useState<Record<string, string>>({});
-  const [documentsConfirmed, setDocumentsConfirmed] = useState<Record<string, boolean>>({});
-  const [extraCosts, setExtraCosts] = useState<Record<string, number>>({});
-  const [extraCostDescriptions, setExtraCostDescriptions] = useState<Record<string, string>>({});
-  const [customsDocumentNotes, setCustomsDocumentNotes] = useState<Record<string, string>>({});
+  const [extraCostItems, setExtraCostItems] = useState<Record<string, ExtraCostDraftItem[]>>({});
+  const [customsDocumentDrafts, setCustomsDocumentDrafts] = useState<Record<string, CustomsDocumentDraft[]>>({});
+  const [selectedEximDocumentJobId, setSelectedEximDocumentJobId] = useState<string | null>(null);
+  const [eximDocumentStatusFilter, setEximDocumentStatusFilter] = useState<'all' | 'without-documents' | 'with-documents' | 'awaiting-cost-review'>('all');
+  const [eximDocumentPage, setEximDocumentPage] = useState(1);
+  const [selectedCustomsDocumentHistoryJobId, setSelectedCustomsDocumentHistoryJobId] = useState<string | null>(null);
   const [vendorForm, setVendorForm] = useState({
     picName: '',
     name: '',
@@ -831,6 +923,17 @@ export const WorkflowWorkspace: React.FC = () => {
   });
   const [fieldTaskForm, setFieldTaskForm] = useState({
     jobId: '',
+    description: '',
+    opsSelection: '',
+    customOpsName: '',
+    dueDate: '',
+  });
+  const [fieldTaskPage, setFieldTaskPage] = useState(1);
+  const [fieldTaskStatusFilter, setFieldTaskStatusFilter] = useState<'all' | 'in-progress' | 'completed'>('all');
+  const [fieldTaskSearch, setFieldTaskSearch] = useState('');
+  const [expandedFieldTaskJobIds, setExpandedFieldTaskJobIds] = useState<Set<string>>(() => new Set());
+  const [inlineFieldTaskJobId, setInlineFieldTaskJobId] = useState<string | null>(null);
+  const [inlineFieldTaskForm, setInlineFieldTaskForm] = useState({
     description: '',
     opsSelection: '',
     customOpsName: '',
@@ -864,8 +967,6 @@ export const WorkflowWorkspace: React.FC = () => {
   const [cashReportMode, setCashReportMode] = useState<'daily' | 'monthly'>('daily');
   const [cashReportDate, setCashReportDate] = useState(getLocalDateString());
   const [cashReportMonth, setCashReportMonth] = useState(getLocalDateString().slice(0, 7));
-  const [paymentForms, setPaymentForms] = useState<Record<string, number>>({});
-  const [paymentMethodForms, setPaymentMethodForms] = useState<Record<string, PaymentMethod>>({});
   const [debitNoteForm, setDebitNoteForm] = useState<{
     jobId: string;
     debitNoteNo: string;
@@ -885,6 +986,12 @@ export const WorkflowWorkspace: React.FC = () => {
     stampFee: false,
     items: [{ description: '', unitPrice: 0, quantity: 1, amount: 0 }],
   });
+  const [debitNotePage, setDebitNotePage] = useState(1);
+  const [debitNoteStatusFilter, setDebitNoteStatusFilter] = useState<'all' | 'unpaid' | 'overdue' | 'paid'>('all');
+  const [debitNoteFromMonth, setDebitNoteFromMonth] = useState('');
+  const [debitNoteToMonth, setDebitNoteToMonth] = useState('');
+  const [debitNoteCustomerFilter, setDebitNoteCustomerFilter] = useState('all');
+  const [debitNoteSearch, setDebitNoteSearch] = useState('');
   const [quotationForm, setQuotationForm] = useState<QuotationFormState>(() => restoreQuotationFormState(
     user?.id,
     createQuotationFormState(customers),
@@ -948,7 +1055,7 @@ export const WorkflowWorkspace: React.FC = () => {
       quotations.filter((item) => item.workflowStage === 'ready_for_support').forEach((item) => {
         push(`quotation-${item.id}-ready_for_support`, 'Quotation siap diproses', `${item.quotationNo} · ${item.customerName} siap dibuatkan Job Order.`, 'job-orders');
       });
-      jobs.filter((item) => item.workflowStage === 'needs_extra_cost_decision'
+      jobs.filter((item) => isAwaitingAdditionalCostDecision(item)
         || item.workflowStage === 'support_extra_cost').forEach((item) => {
         push(`job-${item.id}-${item.workflowStage}`, 'Job perlu tindak lanjut Support', `${item.jobNo} · ${item.customerName} · ${jobStageLabels[item.workflowStage]}`, 'extra-costs');
       });
@@ -972,7 +1079,7 @@ export const WorkflowWorkspace: React.FC = () => {
     if (role === 'accounting' || role === 'admin_invoice') {
       invoices.filter((item) => item.outstandingBalance > 0
         && (item.status === 'unpaid' || item.status === 'partial' || item.status === 'overdue')).forEach((item) => {
-        push(`invoice-${item.id}-${item.status}`, 'Invoice belum lunas', `${item.invoiceNo} · ${item.customerName} · Sisa ${currency(item.outstandingBalance)}.`, role === 'admin_invoice' ? 'soa' : 'payments');
+        push(`invoice-${item.id}-${item.status}`, 'Invoice belum lunas', `${item.invoiceNo} · ${item.customerName} · Sisa ${currency(item.outstandingBalance)}.`, role === 'admin_invoice' ? 'soa' : 'business-monitoring');
       });
     }
 
@@ -1037,12 +1144,36 @@ export const WorkflowWorkspace: React.FC = () => {
   const handleCreateQuotation = (event: React.FormEvent) => {
     event.preventDefault();
     setFormError('');
+    setQuotationToSendId(null);
+    const editingQuotation = quotations.find((quotation) => quotation.id === editingQuotationId);
+    if (!editingQuotation || editingQuotation.workflowStage === 'draft') {
+      requestQuotationDraftSave();
+      return;
+    }
+    setQuotationConfirmationAction(
+      'keep',
+    );
+    setQuotationConfirmationOpen(true);
+  };
+
+  const requestQuotationDraftSave = () => {
+    if (!quotationFormElementRef.current?.reportValidity()) return;
+    setFormError('');
+    setQuotationToSendId(null);
+    setQuotationConfirmationAction('draft');
     setQuotationConfirmationOpen(true);
   };
 
   const confirmCreateQuotation = () => {
     setQuotationConfirmationOpen(false);
     setFormError('');
+    if (quotationToSendId) {
+      const sent = runAction(() => sendQuotationToSupport(quotationToSendId));
+      setQuotationToSendId(null);
+      if (sent) setSuccessMessage('Quotation dikirim ke Sales Support.');
+      return;
+    }
+
     const isManualCustomer = quotationForm.customerId === 'other';
     const customer = isManualCustomer
       ? null
@@ -1058,6 +1189,10 @@ export const WorkflowWorkspace: React.FC = () => {
     }
     if (isManualCustomer && !quotationForm.manualCustomerAddress.trim()) {
       setFormError('Alamat customer wajib diisi ketika memilih Lainnya.');
+      return;
+    }
+    if (editingQuotationId && isManualCustomer) {
+      setFormError('Pilih customer terdaftar untuk mengedit quotation.');
       return;
     }
     if (!normalizeSalesPerson(quotationForm.salesPic)) {
@@ -1097,6 +1232,43 @@ export const WorkflowWorkspace: React.FC = () => {
     const totalSellingEst = Number(quotationForm.totalSellingEst);
     if (totalSellingEst <= 0 || quotationForm.totalCostEst < 0) {
       setFormError('Total penawaran harus lebih dari nol dan estimasi biaya tidak boleh negatif.');
+      return;
+    }
+
+    if (editingQuotationId) {
+      if (!customer) {
+        setFormError('Customer quotation tidak ditemukan.');
+        return;
+      }
+      const saved = runAction(() => updateQuotationDetails(editingQuotationId, {
+        customerId: customer.id,
+        customerName: customer.companyName,
+        customerType: quotationForm.customerType,
+        salesPic: quotationForm.salesPic,
+        rfqNo: quotationForm.rfqNo.trim(),
+        incoterm: quotationForm.incoterm.trim(),
+        origin: quotationForm.origin,
+        destination: quotationForm.destination,
+        serviceType: quotationForm.serviceType,
+        cargoDescription: quotationForm.cargoDescription,
+        totalSellingEst,
+        totalCostEst: Number(quotationForm.totalCostEst),
+        validUntil: quotationForm.validUntil,
+        paymentTerms: quotationForm.paymentTerms,
+        notes: quotationForm.notes,
+        rateSections: quotationForm.rateSections,
+      }, quotationConfirmationAction));
+      if (saved) {
+        setSelectedQuotationHistoryId(editingQuotationId);
+        setEditingQuotationId(null);
+        setQuotationForm(createQuotationFormState(customers));
+        setFormError('');
+        setSuccessMessage(quotationConfirmationAction === 'draft'
+          ? 'Quotation disimpan sebagai Draft.'
+          : quotationConfirmationAction === 'send_to_support'
+            ? 'Quotation dikirim ke Sales Support.'
+            : 'Perubahan quotation disimpan dan dicatat dalam riwayat revisi.');
+      }
       return;
     }
 
@@ -1148,30 +1320,83 @@ export const WorkflowWorkspace: React.FC = () => {
         subtotal: totalSellingEst,
         taxAmount: 0,
         rateSections: quotationForm.rateSections,
-        status: isManualCustomer
-          ? 'sent'
-          : (quotationForm.customerType === 'regular' ? 'Approved' : 'sent'),
+        status: quotationConfirmationAction === 'draft' ? 'draft' : 'Approved',
         validUntil: quotationForm.validUntil,
-        workflowStage: isManualCustomer
-          ? 'customer_review'
-          : (quotationForm.customerType === 'regular' ? 'ready_for_support' : 'customer_review'),
+        workflowStage: quotationConfirmationAction === 'draft' ? 'draft' : 'ready_for_support',
       });
     });
-    if (saved) setQuotationForm((current) => ({
-      ...current,
+    if (saved) {
+      setQuotationForm((current) => ({
+        ...current,
+        manualCustomerName: '',
+        manualCustomerAddress: '',
+        rfqNo: '',
+        incoterm: '',
+        serviceType: '',
+        cargoDescription: '',
+        origin: '',
+        destination: '',
+        totalSellingEst: 0,
+        totalCostEst: 0,
+        notes: '',
+        rateSections: createDefaultQuotationRateSections(),
+      }));
+      setSuccessMessage(quotationConfirmationAction === 'draft'
+        ? 'Quotation disimpan sebagai Draft.'
+        : 'Quotation dikirim ke Sales Support.');
+    }
+  };
+
+  const startEditQuotation = (quotation: Quotation) => {
+    if (quotation.workflowStage === 'job_created') {
+      setActionError('Quotation yang Job Order-nya sudah terbit tidak dapat diedit.');
+      return;
+    }
+    const customer = customers.find((item) => item.id === quotation.customerId);
+    if (!customer) {
+      setActionError('Customer quotation tidak ditemukan, jadi quotation tidak dapat diedit.');
+      return;
+    }
+
+    setActionError('');
+    setFormError('');
+    setSuccessMessage('');
+    setSelectedQuotationHistoryId(null);
+    setEditingQuotationId(quotation.id);
+    setQuotationForm({
+      customerId: customer.id,
       manualCustomerName: '',
       manualCustomerAddress: '',
-      rfqNo: '',
-      incoterm: '',
-      serviceType: '',
-      cargoDescription: '',
-      origin: '',
-      destination: '',
-      totalSellingEst: 0,
-      totalCostEst: 0,
-      notes: '',
-      rateSections: createDefaultQuotationRateSections(),
-    }));
+      customerType: quotation.customerType,
+      salesPic: quotation.salesPic || '',
+      rfqNo: quotation.rfqNo || '',
+      incoterm: quotation.incoterm || '',
+      serviceType: quotation.serviceType,
+      cargoDescription: quotation.cargoDescription,
+      origin: quotation.origin,
+      destination: quotation.destination,
+      totalSellingEst: quotation.totalSellingEst,
+      totalCostEst: quotation.totalCostEst,
+      validUntil: quotation.validUntil,
+      paymentTerms: quotation.paymentTerms || '',
+      notes: quotation.notes || '',
+      rateSections: quotation.rateSections || createDefaultQuotationRateSections(),
+    });
+    window.requestAnimationFrame(() => {
+      document.getElementById('quotation-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const requestSendDraftToSupport = (quotationId: string) => {
+    setQuotationToSendId(quotationId);
+    setQuotationConfirmationAction('send_to_support');
+    setQuotationConfirmationOpen(true);
+  };
+
+  const cancelEditQuotation = () => {
+    setEditingQuotationId(null);
+    setQuotationForm(createQuotationFormState(customers));
+    setFormError('');
   };
 
   const startRevision = (quotation: Quotation) => {
@@ -1253,7 +1478,10 @@ export const WorkflowWorkspace: React.FC = () => {
       setFormError('Total penawaran harus lebih dari nol dan estimasi biaya tidak boleh negatif.');
       return;
     }
-    if (runAction(() => reviseQuotation(quotationId, revision))) setRevisionId(null);
+    if (runAction(() => reviseQuotation(quotationId, revision))) {
+      setRevisionId(null);
+      setSelectedQuotationHistoryId(quotationId);
+    }
   };
 
   const handleCreateProspect = (event: React.FormEvent) => {
@@ -1322,7 +1550,44 @@ export const WorkflowWorkspace: React.FC = () => {
       createdAt: getLocalDateString(),
       dueDate: fieldTaskForm.dueDate,
     }))) {
-      setFieldTaskForm({ jobId: '', description: '', opsSelection: '', customOpsName: '', dueDate: '' });
+      setFieldTaskForm((current) => ({
+        ...current,
+        description: '',
+        opsSelection: '',
+        customOpsName: '',
+        dueDate: '',
+      }));
+      setExpandedFieldTaskJobIds((current) => new Set(current).add(job.id));
+      setFieldTaskPage(1);
+    }
+  };
+
+  const handleAddFieldTaskToJob = (event: React.FormEvent<HTMLFormElement>, job: Job) => {
+    event.preventDefault();
+    const resolvedOpsName = inlineFieldTaskForm.opsSelection === 'other'
+      ? inlineFieldTaskForm.customOpsName.trim()
+      : inlineFieldTaskForm.opsSelection.trim();
+    if (!resolvedOpsName) {
+      setFormError('Pilih atau ketik nama ops lapangan.');
+      return;
+    }
+    if (!inlineFieldTaskForm.dueDate) {
+      setFormError('Pilih due date task lapangan.');
+      return;
+    }
+    if (runAction(() => addFieldTask({
+      jobId: job.id,
+      jobNumber: job.jobNo,
+      description: inlineFieldTaskForm.description,
+      opsName: resolvedOpsName,
+      createdAt: getLocalDateString(),
+      dueDate: inlineFieldTaskForm.dueDate,
+    }))) {
+      setInlineFieldTaskJobId(null);
+      setInlineFieldTaskForm({ description: '', opsSelection: '', customOpsName: '', dueDate: '' });
+      setFieldTaskStatusFilter('all');
+      setExpandedFieldTaskJobIds((current) => new Set(current).add(job.id));
+      setFieldTaskPage(1);
     }
   };
 
@@ -1342,20 +1607,6 @@ export const WorkflowWorkspace: React.FC = () => {
       link.click();
     } catch (error) {
       setActionError(error instanceof Error ? `Dokumen tidak dapat dibuka: ${error.message}` : 'Dokumen tidak dapat dibuka.');
-    }
-  };
-
-  const handlePayment = (event: React.FormEvent, invoiceId: string) => {
-    event.preventDefault();
-    const invoice = invoices.find((item) => item.id === invoiceId);
-    if (!invoice) {
-      setFormError('Invoice tidak ditemukan.');
-      return;
-    }
-    const paymentMethod = paymentMethodForms[invoiceId] || invoice.paymentMethod || 'Kredit';
-    const amount = paymentMethod === 'COD' ? invoice.outstandingBalance : paymentForms[invoiceId] || 0;
-    if (runAction(() => updateInvoiceStatus(invoiceId, amount, paymentMethod))) {
-      setPaymentForms({ ...paymentForms, [invoiceId]: 0 });
     }
   };
 
@@ -1397,6 +1648,7 @@ export const WorkflowWorkspace: React.FC = () => {
         stampFee: false,
         items: [{ description: '', unitPrice: 0, quantity: 1, amount: 0 }],
       });
+      setDebitNotePage(1);
     }
   };
 
@@ -1404,6 +1656,12 @@ export const WorkflowWorkspace: React.FC = () => {
     const visibleQuotations = pendingQuotationFilter
       ? quotations.filter((quotation) => ['customer_review', 'revision_requested', 'legality_check'].includes(quotation.workflowStage))
       : quotations;
+    const quotationPageCount = Math.max(1, Math.ceil(visibleQuotations.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentQuotationPage = Math.min(quotationListPage, quotationPageCount);
+    const pagedQuotations = visibleQuotations.slice(
+      (currentQuotationPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentQuotationPage * WORKSPACE_LIST_PAGE_SIZE,
+    );
     const selectedQuotationCustomer = customers.find((customer) => customer.id === quotationForm.customerId);
     const selectedQuotationCustomerName = quotationForm.customerId === 'other'
       ? quotationForm.manualCustomerName
@@ -1411,13 +1669,17 @@ export const WorkflowWorkspace: React.FC = () => {
     const selectedQuotationCustomerAddress = quotationForm.customerId === 'other'
       ? quotationForm.manualCustomerAddress
       : selectedQuotationCustomer?.address;
-    const quotationNoPreview = `QUO-HPL-${new Date().getFullYear()}-${String(quotations.length + 1).padStart(4, '0')}`;
-    const issueDate = new Date().toLocaleDateString('id-ID');
+    const editingQuotation = quotations.find((quotation) => quotation.id === editingQuotationId);
+    const quotationNoPreview = editingQuotation?.quotationNo
+      || `QUO-HPL-${new Date().getFullYear()}-${String(quotations.length + 1).padStart(4, '0')}`;
+    const issueDate = editingQuotation?.issuedAt
+      ? new Date(editingQuotation.issuedAt).toLocaleDateString('id-ID')
+      : new Date().toLocaleDateString('id-ID');
 
     return (
     <div className="space-y-5">
-      <Panel title="Buat quotation" subtitle="Quotation customer regular langsung ke Sales Support; quotation insidental dikirim ke customer untuk disetujui atau direvisi.">
-        <form id="quotation-form" onSubmit={handleCreateQuotation} className="space-y-6">
+      <Panel title={editingQuotationId ? 'Edit quotation' : 'Buat quotation'} subtitle="Simpan quotation sebagai Draft saat belum final; kirim ke Sales Support setelah quotation fix.">
+        <form ref={quotationFormElementRef} id="quotation-form" onSubmit={handleCreateQuotation} className="space-y-6">
           <div className="flex flex-wrap items-start justify-between gap-5 border-b-4 border-orange-500 pb-4">
             <div className="rounded-lg bg-slate-50 p-4">
               <p className="text-sm font-black text-blue-800">PT Hopelmar International</p>
@@ -1452,7 +1714,7 @@ export const WorkflowWorkspace: React.FC = () => {
                 }} className="w-full rounded border border-slate-300 px-3 py-2 text-sm">
                   <option value="">Pilih customer</option>
                   {customers.map((customer) => <CustomerOption key={customer.id} customer={customer} />)}
-                  <option value="other">Lainnya</option>
+                  <option value="other" disabled={Boolean(editingQuotationId)}>Lainnya</option>
                 </select>
               </label>
               {quotationForm.customerId === 'other' && (
@@ -1522,7 +1784,7 @@ export const WorkflowWorkspace: React.FC = () => {
                 </label>
                 <label className="space-y-1 text-xs font-semibold text-slate-600">
                   Incoterm
-                  <select value={quotationForm.incoterm} onChange={(event) => setQuotationForm({ ...quotationForm, incoterm: event.target.value })} className="w-full rounded border border-slate-300 px-3 py-2 text-sm">
+                  <select required value={quotationForm.incoterm} onChange={(event) => setQuotationForm({ ...quotationForm, incoterm: event.target.value })} className="w-full rounded border border-slate-300 px-3 py-2 text-sm">
                     <option value="">Pilih Incoterm</option>
                     {incotermOptions.map((term) => <option key={term} value={term}>{term}</option>)}
                   </select>
@@ -1567,10 +1829,19 @@ export const WorkflowWorkspace: React.FC = () => {
             </label>
             <div className="w-full max-w-sm space-y-2 text-xs">
               <div className="flex justify-between"><span>Estimasi margin internal</span><strong>{currency(quotationForm.totalSellingEst - quotationForm.totalCostEst)}</strong></div>
-              <button type="submit" className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-3 text-sm font-bold text-white shadow-sm shadow-blue-700/20 transition hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2">
-                <FileText className="h-4 w-4" />
-                Buat &amp; kirim quotation
+              <button type="button" onClick={requestQuotationDraftSave} className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-slate-100 px-4 py-3 text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2">
+                Simpan Draft
               </button>
+              {editingQuotationId && quotations.find((quotation) => quotation.id === editingQuotationId)?.workflowStage !== 'draft' && (
+                <button type="submit" className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-3 text-sm font-bold text-white shadow-sm shadow-blue-700/20 transition hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2">
+                  <FileText className="h-4 w-4" /> Simpan Perubahan Quotation
+                </button>
+              )}
+              {editingQuotationId && (
+                <button type="button" onClick={cancelEditQuotation} className="w-full rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">
+                  Batal Edit
+                </button>
+              )}
             </div>
           </div>
         </form>
@@ -1581,7 +1852,7 @@ export const WorkflowWorkspace: React.FC = () => {
         {pendingQuotationFilter && (
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
             <span>Filter: Pending / Menunggu tindak lanjut</span>
-            <button type="button" onClick={() => setPendingQuotationFilter(false)} className="font-bold underline">
+            <button type="button" onClick={() => { setPendingQuotationFilter(false); setQuotationListPage(1); }} className="font-bold underline">
               Tampilkan semua
             </button>
           </div>
@@ -1590,14 +1861,63 @@ export const WorkflowWorkspace: React.FC = () => {
           {visibleQuotations.length === 0 && (
             <EmptyState>{pendingQuotationFilter ? 'Tidak ada quotation yang menunggu tindak lanjut.' : 'Belum ada quotation.'}</EmptyState>
           )}
-          {visibleQuotations.map((quotation) => (
+          {pagedQuotations.map((quotation) => (
             <article key={quotation.id} className="rounded-xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-bold text-slate-900">{quotation.quotationNo} · {quotation.customerName}</p>
+                <div className="min-w-0 flex-1">
+                  <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm font-bold text-slate-900">
+                    {quotation.quotationNo} · {quotation.customerName}
+                    {quotation.workflowStage === 'draft' && (
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">Draft</span>
+                    )}
+                  </p>
                   <p className="mt-1 text-xs text-slate-500">{quotation.customerType === 'regular' ? 'Regular' : 'Insidental'} · {quotation.serviceType} · {quotation.origin} → {quotation.destination}</p>
-                  <p className="mt-1 text-xs text-slate-600">{quotationStageLabels[quotation.workflowStage]} · Revisi {quotation.revisionNumber}</p>
-                  <p className="mt-1 text-xs font-semibold text-slate-700">{currency(quotation.totalSellingEst)} · Estimasi margin {currency(quotation.estimatedMargin)}</p>
+                  <p className="mt-1 flex items-center gap-2 text-xs text-slate-600">
+                    {quotation.workflowStage !== 'draft' && quotationStageLabels[quotation.workflowStage]}
+                    <span>{quotation.workflowStage !== 'draft' && '· '}Revisi {quotation.revisionNumber}</span>
+                  </p>
+                  <p className="mt-1 text-xs font-semibold text-slate-700">{currency(quotation.totalSellingEst)}</p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {quotation.workflowStage !== 'job_created' && (
+                      <button
+                        type="button"
+                        onClick={() => startEditQuotation(quotation)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 transition hover:bg-blue-100"
+                      >
+                        <Pencil className="h-3.5 w-3.5" /> Edit
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedQuotationHistoryId(quotation.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-700 transition hover:bg-violet-100"
+                    >
+                      <Clock3 className="h-3.5 w-3.5" /> Riwayat
+                    </button>
+                    {quotation.workflowStage === 'draft' && (
+                      <button
+                        type="button"
+                        onClick={() => requestSendDraftToSupport(quotation.id)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-blue-800"
+                      >
+                        Kirim ke Sales Support
+                      </button>
+                    )}
+                    {quotation.workflowStage === 'customer_review' && (
+                      <>
+                        <button onClick={() => runAction(() => recordCustomerApproval(quotation.id))} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white">Customer setuju</button>
+                        <button onClick={() => runAction(() => requestQuotationRevision(quotation.id))} className="rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-800">Minta revisi</button>
+                      </>
+                    )}
+                    {quotation.workflowStage === 'legality_check' && (
+                      <button onClick={() => setActiveTab('customers')} className="rounded-lg bg-amber-700 px-3 py-2 text-xs font-bold text-white">
+                        Periksa status di Master Customer
+                      </button>
+                    )}
+                    {quotation.workflowStage === 'revision_requested' && (
+                      <button onClick={() => startRevision(quotation)} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-bold text-white">Revisi & kirim ulang</button>
+                    )}
+                  </div>
                 </div>
                 <button
                   onClick={() => runAction(() => printQuotationDocument(
@@ -1608,26 +1928,12 @@ export const WorkflowWorkspace: React.FC = () => {
                 >
                   <Printer className="h-3.5 w-3.5" /> Cetak / Simpan PDF
                 </button>
-                {quotation.workflowStage === 'customer_review' && (
-                  <div className="flex flex-wrap gap-2">
-                    <button onClick={() => runAction(() => recordCustomerApproval(quotation.id))} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white">Customer setuju</button>
-                    <button onClick={() => runAction(() => requestQuotationRevision(quotation.id))} className="rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-800">Minta revisi</button>
-                  </div>
-                )}
-                {quotation.workflowStage === 'legality_check' && (
-                  <button onClick={() => setActiveTab('customers')} className="rounded-lg bg-amber-700 px-3 py-2 text-xs font-bold text-white">
-                    Periksa status di Master Customer
-                  </button>
-                )}
-                {quotation.workflowStage === 'revision_requested' && (
-                  <button onClick={() => startRevision(quotation)} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-bold text-white">Revisi & kirim ulang</button>
-                )}
               </div>
               {revisionId === quotation.id && (
                 <form onSubmit={(event) => handleRevision(event, quotation.id)} className="mt-4 space-y-3 border-t border-slate-100 pt-4">
                   <div className="grid gap-2 md:grid-cols-2">
                     <input aria-label="RFQ No. revisi" value={revision.rfqNo} onChange={(event) => setRevision({ ...revision, rfqNo: event.target.value })} placeholder="RFQ No." className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                    <select aria-label="Incoterm revisi" value={revision.incoterm} onChange={(event) => setRevision({ ...revision, incoterm: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                    <select required aria-label="Incoterm revisi" value={revision.incoterm} onChange={(event) => setRevision({ ...revision, incoterm: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
                       <option value="">Pilih Incoterm</option>
                       {revision.incoterm && !incotermOptions.includes(revision.incoterm) && <option value={revision.incoterm}>{revision.incoterm}</option>}
                       {incotermOptions.map((term) => <option key={term} value={term}>{term}</option>)}
@@ -1652,16 +1958,46 @@ export const WorkflowWorkspace: React.FC = () => {
             </article>
           ))}
         </div>
+        <PaginationControls
+          page={currentQuotationPage}
+          pageCount={quotationPageCount}
+          totalItems={visibleQuotations.length}
+          pageSize={WORKSPACE_LIST_PAGE_SIZE}
+          itemLabel="quotation"
+          onPageChange={setQuotationListPage}
+        />
       </Panel>
-      {renderReports()}
     </div>
     );
   };
 
   const renderSupport = (section: 'job-orders' | 'extra-costs' | 'all' = 'all') => {
     const readyQuotes = quotations.filter((quotation) => quotation.workflowStage === 'ready_for_support');
-    const jobsAwaitingDecision = jobs.filter((job) => job.workflowStage === 'needs_extra_cost_decision');
+    const readyQuotationPageCount = Math.max(1, Math.ceil(readyQuotes.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentReadyQuotationPage = Math.min(readyQuotationPage, readyQuotationPageCount);
+    const pagedReadyQuotes = readyQuotes.slice(
+      (currentReadyQuotationPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentReadyQuotationPage * WORKSPACE_LIST_PAGE_SIZE,
+    );
+    const jobsAwaitingDecision = jobs.filter(isAwaitingAdditionalCostDecision);
     const jobsNeedingExtraCost = jobs.filter((job) => job.workflowStage === 'support_extra_cost');
+    const additionalCostHistoryGroups = jobs
+      .map((job) => {
+        const entries = getJobAdditionalCostHistory(job, activityLogs);
+        return {
+          job,
+          entries,
+          total: entries.reduce((sum, entry) => sum + entry.amount, 0),
+        };
+      })
+      .filter((group) => group.entries.length > 0)
+      .sort((left, right) => left.job.jobNo.localeCompare(right.job.jobNo, 'id'));
+    const costHistoryPageCount = Math.max(1, Math.ceil(additionalCostHistoryGroups.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentCostHistoryPage = Math.min(additionalCostHistoryPage, costHistoryPageCount);
+    const pagedCostHistoryGroups = additionalCostHistoryGroups.slice(
+      (currentCostHistoryPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentCostHistoryPage * WORKSPACE_LIST_PAGE_SIZE,
+    );
     const supportJobPeriods = Array.from(
       new Set(
         jobs
@@ -1724,7 +2060,7 @@ export const WorkflowWorkspace: React.FC = () => {
         {(section === 'job-orders' || section === 'all') && <Panel title="Quotation final · Siap Terbit Job Number" subtitle="Periksa legalitas dan margin, lalu tinjau pratinjau nomor sebelum Job Order diterbitkan.">
           <div className="space-y-3">
             {readyQuotes.length === 0 && <EmptyState>Tidak ada quotation yang menunggu Sales Support.</EmptyState>}
-            {readyQuotes.map((quotation) => {
+            {pagedReadyQuotes.map((quotation) => {
               const customer = customers.find((item) => item.id === quotation.customerId);
               const margin = quotation.totalSellingEst - quotation.totalCostEst;
               const legalityReady = quotation.customerType !== 'incidental' || customer?.npwpVerified === true;
@@ -1763,6 +2099,14 @@ export const WorkflowWorkspace: React.FC = () => {
                 </article>
               );
             })}
+            <PaginationControls
+              page={currentReadyQuotationPage}
+              pageCount={readyQuotationPageCount}
+              totalItems={readyQuotes.length}
+              pageSize={WORKSPACE_LIST_PAGE_SIZE}
+              itemLabel="quotation"
+              onPageChange={setReadyQuotationPage}
+            />
           </div>
         </Panel>}
         {(section === 'job-orders' || section === 'all') && <Panel title="Pemeriksaan dokumen job" subtitle="Periksa dokumen yang diunggah Exim dan minta perbaikan bila diperlukan.">
@@ -1808,49 +2152,168 @@ export const WorkflowWorkspace: React.FC = () => {
                 </div>
               </div>
             ))}
-            {jobsNeedingExtraCost.map((job) => (
-              <form
-                key={job.id}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (runAction(() => saveAdditionalCost(job.id, extraCosts[job.id] || 0, extraCostDescriptions[job.id] || ''))) {
-                    setExtraCosts((current) => ({ ...current, [job.id]: 0 }));
-                    setExtraCostDescriptions((current) => ({ ...current, [job.id]: '' }));
-                  }
-                }}
-                className="grid gap-3 rounded-xl border border-slate-200 p-4 md:grid-cols-[1fr_1.4fr_auto] md:items-end"
-              >
-                <div>
-                  <p className="text-sm font-bold text-slate-900">{job.jobNo} · {job.customerName}</p>
-                  <label className="mt-2 block text-xs font-semibold text-slate-700">
-                    Biaya tambahan (Rp)
-                    <input
-                      required
-                      min="1"
-                      type="number"
-                      value={extraCosts[job.id] || ''}
-                      onChange={(event) => setExtraCosts({ ...extraCosts, [job.id]: Number(event.target.value) })}
-                      className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                    />
-                  </label>
-                </div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  Deskripsi biaya tambahan
-                  <input
-                    required
-                    type="text"
-                    value={extraCostDescriptions[job.id] || ''}
-                    onChange={(event) => setExtraCostDescriptions({ ...extraCostDescriptions, [job.id]: event.target.value })}
-                    placeholder="Contoh: Biaya demurrage, storage pelabuhan, atau trucking tambahan"
-                    className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </label>
-                <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2.5 text-xs font-bold text-white hover:bg-blue-800">
-                  Simpan biaya tambahan
-                </button>
-              </form>
-            ))}
+            {jobsNeedingExtraCost.map((job) => {
+              const items = extraCostItems[job.id] || [{
+                id: `${job.id}-new-cost`,
+                amount: '',
+                description: '',
+              }];
+              const draftTotal = items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+              const updateItem = (index: number, field: 'amount' | 'description', value: string) => {
+                setExtraCostItems((current) => ({
+                  ...current,
+                  [job.id]: (current[job.id] || items).map((item, itemIndex) => (
+                    itemIndex === index ? { ...item, [field]: value } : item
+                  )),
+                }));
+              };
+
+              return (
+                <form
+                  key={job.id}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const entries = items.map((item) => ({
+                      amount: Number(item.amount),
+                      description: item.description.trim(),
+                    }));
+                    if (runAction(() => saveAdditionalCost(job.id, entries))) {
+                      setExtraCostItems((current) => {
+                        const next = { ...current };
+                        delete next[job.id];
+                        return next;
+                      });
+                    }
+                  }}
+                  className="space-y-3 rounded-xl border border-slate-200 p-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">{job.jobNo} · {job.customerName}</p>
+                      <p className="mt-1 text-[11px] text-slate-500">Masukkan satu atau beberapa biaya tambahan untuk Job ini.</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (runAction(() => cancelAdditionalCostEntry(job.id))) {
+                          setExtraCostItems((current) => {
+                            const next = { ...current };
+                            delete next[job.id];
+                            return next;
+                          });
+                        }
+                      }}
+                      aria-label={`Batalkan input biaya tambahan untuk ${job.jobNo}`}
+                      title="Kembali ke konfirmasi biaya"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  {items.map((item, index) => (
+                    <div key={item.id} className="grid gap-3 rounded-lg bg-slate-50 p-3 md:grid-cols-[1fr_1.5fr_auto] md:items-end">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Biaya tambahan {index + 1} (Rp)
+                        <input
+                          required
+                          min="1"
+                          type="number"
+                          value={item.amount}
+                          onChange={(event) => updateItem(index, 'amount', event.target.value)}
+                          className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Deskripsi biaya
+                        <input
+                          required
+                          type="text"
+                          value={item.description}
+                          onChange={(event) => updateItem(index, 'description', event.target.value)}
+                          placeholder="Contoh: Demurrage, storage pelabuhan, atau trucking tambahan"
+                          className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                        />
+                      </label>
+                      {items.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setExtraCostItems((current) => ({
+                            ...current,
+                            [job.id]: items.filter((_, itemIndex) => itemIndex !== index),
+                          }))}
+                          aria-label={`Hapus biaya tambahan ${index + 1}`}
+                          className="inline-flex items-center justify-center rounded-lg border border-red-200 bg-white p-2 text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExtraCostItems((current) => ({
+                        ...current,
+                        [job.id]: [...items, createExtraCostDraftItem()],
+                      }))}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Tambah biaya lain
+                    </button>
+                    <div className="flex items-center gap-3">
+                      <p className="text-xs font-semibold text-slate-600">Total: {currency(draftTotal)}</p>
+                      <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2.5 text-xs font-bold text-white hover:bg-blue-800">
+                        Simpan semua biaya
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              );
+            })}
           </div>
+        </Panel>}
+        {(section === 'extra-costs' || section === 'all') && <Panel
+          title="Riwayat biaya tambahan"
+          subtitle="Setiap biaya dicatat terpisah dan dikelompokkan berdasarkan nomor Job."
+        >
+          {additionalCostHistoryGroups.length === 0 ? (
+            <EmptyState>Belum ada riwayat biaya tambahan.</EmptyState>
+          ) : (
+            <div className="space-y-3">
+              {pagedCostHistoryGroups.map(({ job, entries, total }) => (
+                <article key={job.id} className="overflow-hidden rounded-xl border border-slate-200">
+                  <header className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-4 py-3">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">{job.jobNo} · {job.customerName}</p>
+                      <p className="mt-0.5 text-[11px] text-slate-500">{entries.length} biaya tambahan tercatat</p>
+                    </div>
+                    <p className="text-sm font-bold text-slate-800">Total {currency(total)}</p>
+                  </header>
+                  <ol className="divide-y divide-slate-100 px-4">
+                    {entries.map((entry, index) => (
+                      <li key={entry.id} className="flex flex-wrap items-start justify-between gap-2 py-3">
+                        <div>
+                          <p className="text-xs font-bold text-slate-800">Biaya {index + 1}: {entry.description || 'Tanpa deskripsi'}</p>
+                          <p className="mt-1 text-[10px] text-slate-500">
+                            {formatHistoryTimestamp(entry.createdAt)} · {entry.actorName}
+                          </p>
+                        </div>
+                        <p className="text-xs font-bold text-slate-900">{currency(entry.amount)}</p>
+                      </li>
+                    ))}
+                  </ol>
+                </article>
+              ))}
+            </div>
+          )}
+          <PaginationControls
+            page={currentCostHistoryPage}
+            pageCount={costHistoryPageCount}
+            totalItems={additionalCostHistoryGroups.length}
+            pageSize={WORKSPACE_LIST_PAGE_SIZE}
+            itemLabel="Job dengan riwayat biaya"
+            onPageChange={setAdditionalCostHistoryPage}
+          />
         </Panel>}
         {(section === 'job-orders' || section === 'all') && <Panel title="Daftar Job Order" subtitle={`Menampilkan ${filteredSupportJobs.length} dari ${jobs.length} Job Order · urutkan per bulan atau saring berdasarkan status, mode, dan tipe pengiriman.`}>
           <div className="mb-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
@@ -2136,6 +2599,7 @@ export const WorkflowWorkspace: React.FC = () => {
                   setActiveTab('job-history');
                 } else if (metric.label === 'Pending Quotations') {
                   setPendingQuotationFilter(true);
+                  setQuotationListPage(1);
                   setActiveTab('quotations');
                 } else if (metric.label === 'Total Customers') {
                   setActiveTab('customers');
@@ -2427,7 +2891,7 @@ export const WorkflowWorkspace: React.FC = () => {
           return [
             { label: 'Quotation final', value: quotations.filter((item) => item.workflowStage === 'ready_for_support').length, tab: 'job-orders', caption: 'Siap diproses Sales Support', detail: 'Buka Job Order', icon: FileText, tone: 'bg-orange-50 text-orange-600' },
             { label: 'Total Job Order', value: jobs.filter((item) => item.workflowStage !== 'legacy').length, tab: 'job-history', caption: 'Job yang masuk workflow', detail: 'Lihat riwayat job', icon: BriefcaseBusiness, tone: 'bg-blue-50 text-blue-600' },
-            { label: 'Keputusan biaya', value: jobs.filter((item) => item.workflowStage === 'needs_extra_cost_decision').length, tab: 'extra-costs', caption: 'Menunggu keputusan biaya', detail: 'Buka biaya tambahan', icon: Clock3, tone: 'bg-amber-50 text-amber-600' },
+            { label: 'Keputusan biaya', value: jobs.filter(isAwaitingAdditionalCostDecision).length, tab: 'extra-costs', caption: 'Menunggu keputusan biaya', detail: 'Buka biaya tambahan', icon: Clock3, tone: 'bg-amber-50 text-amber-600' },
             { label: 'Vendor/Agent', value: vendors.length, tab: 'vendors', caption: 'Vendor terdaftar', detail: 'Buka data vendor', icon: Users, tone: 'bg-slate-100 text-slate-600' },
           ];
         case 'exim':
@@ -2435,7 +2899,7 @@ export const WorkflowWorkspace: React.FC = () => {
             { label: 'Task lapangan', value: fieldTasks.filter((item) => !item.completed).length, tab: 'field-tasks', caption: 'Task yang belum selesai', detail: 'Buka task lapangan', icon: ClipboardList, tone: 'bg-blue-50 text-blue-600' },
             { label: 'Pekerjaan Exim', value: jobs.filter((item) => item.workflowStage === 'exim_work').length, tab: 'customs-documents', caption: 'Job menunggu proses Exim', detail: 'Buka dokumen & Incoterm', icon: BriefcaseBusiness, tone: 'bg-rose-50 text-rose-600' },
             { label: 'Dokumen pabean', value: documents.length, tab: 'customs-documents', caption: 'Dokumen tercatat', detail: 'Buka dokumen pabean', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
-            { label: 'Flag biaya tambahan', value: jobs.filter((item) => item.workflowStage === 'needs_extra_cost_decision').length, tab: 'customs-documents', caption: 'Menunggu tindak lanjut', detail: 'Lihat pekerjaan terkait', icon: Clock3, tone: 'bg-amber-50 text-amber-600' },
+            { label: 'Flag biaya tambahan', value: jobs.filter(isAwaitingAdditionalCostDecision).length, tab: 'customs-documents', caption: 'Menunggu tindak lanjut', detail: 'Lihat pekerjaan terkait', icon: Clock3, tone: 'bg-amber-50 text-amber-600' },
           ];
         case 'admin_invoice': {
           const readyInvoiceJobs = jobs.filter((item) => item.workflowStage === 'ready_for_invoice').length;
@@ -2450,10 +2914,10 @@ export const WorkflowWorkspace: React.FC = () => {
         }
         case 'accounting':
           return [
-            { label: 'Pembayaran Masuk', value: invoices.filter((item) => item.outstandingBalance > 0).length, tab: 'payments', caption: 'Invoice menunggu pelunasan', detail: 'Catat pembayaran masuk', icon: Clock3, tone: 'bg-amber-50 text-amber-600' },
+            { label: 'Business Monitoring', value: jobs.length, tab: 'business-monitoring', caption: 'Rekap shipment dan keuangan', detail: 'Buka Business Monitoring', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
+            { label: 'Riwayat Job Order', value: jobs.length, tab: 'job-history', caption: 'Job Order tercatat', detail: 'Lihat riwayat job', icon: BriefcaseBusiness, tone: 'bg-blue-50 text-blue-600' },
             { label: 'Data PNL', value: pnlReports.length, tab: 'pnl-data', caption: 'Laporan tersedia', detail: 'Buka data PNL', icon: BarChart3, tone: 'bg-blue-50 text-blue-600' },
             { label: 'Belum rekonsiliasi', value: vendorBills.filter((item) => !item.reconciled).length, tab: 'pnl-data', caption: 'Tagihan perlu diperiksa', detail: 'Buka rekonsiliasi', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
-            { label: 'Margin terkini', value: currency(jobs.reduce((sum, item) => sum + item.sellingPrice + item.additionalCost - item.costingTotal, 0)), tab: 'margin-report', caption: 'Ringkasan margin pekerjaan', detail: 'Buka laporan margin', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
           ];
         default:
           return [];
@@ -2465,7 +2929,7 @@ export const WorkflowWorkspace: React.FC = () => {
         case 'sales_support': {
           const readyQuotations = quotations.filter((item) => item.workflowStage === 'ready_for_support').length;
           const activeJobs = jobs.filter((item) => item.workflowStage !== 'legacy' && item.workflowStage !== 'invoiced').length;
-          const pendingCostDecisions = jobs.filter((item) => item.workflowStage === 'needs_extra_cost_decision').length;
+          const pendingCostDecisions = jobs.filter(isAwaitingAdditionalCostDecision).length;
           return [
             { label: 'Quotation siap Job Order', value: readyQuotations, display: `${readyQuotations} quotation`, tab: 'job-orders', color: 'from-blue-500 to-cyan-400' },
             { label: 'Job aktif', value: activeJobs, display: `${activeJobs} job`, tab: 'job-history', color: 'from-emerald-500 to-teal-400' },
@@ -2521,7 +2985,7 @@ export const WorkflowWorkspace: React.FC = () => {
                 tab: 'job-orders',
               })),
             ...jobs
-              .filter((item) => item.workflowStage === 'needs_extra_cost_decision')
+              .filter(isAwaitingAdditionalCostDecision)
               .map((item) => ({
                 id: `cost-${item.id}`,
                 title: `${item.jobNo} · ${item.customerName}`,
@@ -2566,7 +3030,7 @@ export const WorkflowWorkspace: React.FC = () => {
                 id: `acc-inv-${item.id}`,
                 title: `${item.invoiceNo} · ${item.customerName}`,
                 description: `Pembayaran belum lunas ${currency(item.outstandingBalance)}`,
-                tab: 'payments',
+                tab: 'business-monitoring',
               })),
             ...vendorBills
               .filter((item) => !item.reconciled)
@@ -2634,27 +3098,16 @@ export const WorkflowWorkspace: React.FC = () => {
               type="button"
               onClick={() => {
                 if (role === 'admin_invoice') {
-                  if (label === 'Job siap invoice') setSelectedBillingSummary('readyJobs');
-                  if (label === 'Total invoice') {
-                    setSelectedBillingSummary('totalInvoices');
-                    setInvoiceStatusFilter('all');
-                  }
-                  if (label === 'Belum lunas') {
-                    setSelectedBillingSummary('unpaidInvoices');
-                    setInvoiceStatusFilter('unpaid');
-                  }
+                  setInvoiceStatusFilter(label === 'Belum lunas' || label === 'Sisa piutang' ? 'unpaid' : 'all');
+                  setAdminInvoicePage(1);
                   if (label === 'Sisa piutang') {
-                    setSelectedBillingSummary('outstanding');
-                    setInvoiceStatusFilter('unpaid');
                     setInvoiceSortField('outstandingBalance');
                     setInvoiceSortDirection('desc');
                   }
-                  if (label !== 'Job siap invoice') {
-                    setInvoiceFromMonth('');
-                    setInvoiceToMonth('');
-                    setInvoiceCustomerFilter('all');
-                    setInvoiceSearch('');
-                  }
+                  setInvoiceFromMonth('');
+                  setInvoiceToMonth('');
+                  setInvoiceCustomerFilter('all');
+                  setInvoiceSearch('');
                 }
                 setActiveTab(tab);
               }}
@@ -2924,7 +3377,15 @@ export const WorkflowWorkspace: React.FC = () => {
     );
   };
 
-  const renderVendors = () => (
+  const renderVendors = () => {
+    const vendorPageCount = Math.max(1, Math.ceil(vendors.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentVendorPage = Math.min(vendorPage, vendorPageCount);
+    const pagedVendors = vendors.slice(
+      (currentVendorPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentVendorPage * WORKSPACE_LIST_PAGE_SIZE,
+    );
+
+    return (
     <div className="space-y-5">
       <Panel title="Data identitas vendor / agent" subtitle="Catat dan kelola identitas vendor atau agent (Nama PIC, PT, Negara, Email, dan No. HP).">
         <form onSubmit={handleAddVendor} className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
@@ -2970,7 +3431,7 @@ export const WorkflowWorkspace: React.FC = () => {
           </button>
         </form>
         {vendors.length === 0 ? <EmptyState>Belum ada data vendor / agent.</EmptyState> : (
-          <div className="mt-4 space-y-2">{vendors.map((vendor) => (
+          <div className="mt-4 space-y-2">{pagedVendors.map((vendor) => (
             <div key={vendor.id} className="rounded-xl border border-slate-200 p-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
@@ -3033,20 +3494,73 @@ export const WorkflowWorkspace: React.FC = () => {
             </div>
           ))}</div>
         )}
+        <PaginationControls
+          page={currentVendorPage}
+          pageCount={vendorPageCount}
+          totalItems={vendors.length}
+          pageSize={WORKSPACE_LIST_PAGE_SIZE}
+          itemLabel="vendor / agent"
+          onPageChange={setVendorPage}
+        />
       </Panel>
     </div>
-  );
+    );
+  };
 
   const renderFieldTasks = () => {
     const todayIso = getLocalDateString();
+    const tasksByJob = new Map<string, typeof fieldTasks>();
+    fieldTasks.forEach((task) => {
+      const tasksForJob = tasksByJob.get(task.jobId);
+      if (tasksForJob) {
+        tasksForJob.push(task);
+      } else {
+        tasksByJob.set(task.jobId, [task]);
+      }
+    });
+    const fieldTaskGroups = Array.from(tasksByJob.entries()).map(([jobId, tasks]) => ({
+      jobId,
+      jobNumber: tasks[0].jobNumber,
+      customerName: jobs.find((job) => job.id === jobId)?.customerName,
+      tasks,
+    })).sort((left, right) => {
+      const leftHasOpenTasks = left.tasks.some((task) => !task.completed);
+      const rightHasOpenTasks = right.tasks.some((task) => !task.completed);
+      if (leftHasOpenTasks !== rightHasOpenTasks) return leftHasOpenTasks ? -1 : 1;
+      return right.jobNumber.localeCompare(left.jobNumber, undefined, { numeric: true, sensitivity: 'base' });
+    });
+    const normalizedTaskSearch = fieldTaskSearch.trim().toLowerCase();
+    const filteredFieldTaskGroups = fieldTaskGroups.filter((group) => {
+      const incompleteCount = group.tasks.filter((task) => !task.completed).length;
+      const matchesStatus = fieldTaskStatusFilter === 'all'
+        || (fieldTaskStatusFilter === 'in-progress' && incompleteCount > 0)
+        || (fieldTaskStatusFilter === 'completed' && incompleteCount === 0);
+      const matchesSearch = !normalizedTaskSearch
+        || `${group.jobNumber} ${group.customerName || ''}`.toLowerCase().includes(normalizedTaskSearch);
+      return matchesStatus && matchesSearch;
+    });
+    const fieldTaskPageCount = Math.max(1, Math.ceil(filteredFieldTaskGroups.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentFieldTaskPage = Math.min(fieldTaskPage, fieldTaskPageCount);
+    const visibleFieldTaskGroups = filteredFieldTaskGroups.slice(
+      (currentFieldTaskPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentFieldTaskPage * WORKSPACE_LIST_PAGE_SIZE,
+    );
+    const fieldTaskFilters = [
+      { id: 'all', label: 'Semua', count: fieldTaskGroups.length },
+      { id: 'in-progress', label: 'Berjalan', count: fieldTaskGroups.filter((group) => group.tasks.some((task) => !task.completed)).length },
+      { id: 'completed', label: 'Selesai', count: fieldTaskGroups.filter((group) => group.tasks.every((task) => task.completed)).length },
+    ] as const;
     return (
     <div className="space-y-5">
-      <Panel title="Task lapangan" subtitle="Tetapkan PIC ops lapangan, deskripsi tugas, serta batas waktu (due date).">
-        <form onSubmit={handleAddFieldTask} className="grid gap-3 md:grid-cols-2 lg:grid-cols-5 lg:items-end">
+      <Panel title="Task Lapangan" subtitle="Satu Job Order dapat memiliki beberapa task. Tetapkan PIC ops lapangan, deskripsi tugas, serta batas waktu (due date).">
+        <form onSubmit={handleAddFieldTask} className="grid items-end gap-3 md:grid-cols-2 lg:grid-cols-5">
           <label className="block space-y-1 text-xs font-semibold text-slate-700">
             Job Order
             <select required value={fieldTaskForm.jobId} onChange={(event) => setFieldTaskForm({ ...fieldTaskForm, jobId: event.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal">
-              <option value="">Pilih Job Order</option>{jobs.filter((job) => job.workflowStage === 'exim_work').map((job) => <option key={job.id} value={job.id}>{job.jobNo} · {job.customerName}</option>)}
+              <option value="">Pilih Job Order</option>{jobs.filter((job) => job.workflowStage === 'exim_work').map((job) => {
+                const jobTaskCount = fieldTasks.filter((task) => task.jobId === job.id).length;
+                return <option key={job.id} value={job.id}>{job.jobNo} · {job.customerName}{jobTaskCount ? ` · ${jobTaskCount} task` : ''}</option>;
+              })}
             </select>
           </label>
           <label className="block space-y-1 text-xs font-semibold text-slate-700">
@@ -3092,116 +3606,596 @@ export const WorkflowWorkspace: React.FC = () => {
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
             />
           </label>
-          <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2.5 text-sm font-bold text-white hover:bg-blue-800">Tambah task</button>
+          <button type="submit" className="w-fit whitespace-nowrap rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-800">
+            <Plus className="mr-1 inline h-4 w-4" />Tambah Task
+          </button>
         </form>
-        <div className="mt-4 space-y-2">
+        <div className="mb-3 mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <label className="relative block w-full sm:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              aria-label="Cari Job Order atau customer task lapangan"
+              placeholder="Cari Job Order / Customer..."
+              value={fieldTaskSearch}
+              onChange={(event) => {
+                setFieldTaskSearch(event.target.value);
+                setFieldTaskPage(1);
+              }}
+              className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-700 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+            />
+          </label>
+          <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1" role="group" aria-label="Filter status task lapangan">
+            {fieldTaskFilters.map((filter) => {
+              const isActive = fieldTaskStatusFilter === filter.id;
+              return (
+                <button
+                  key={filter.id}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => {
+                    setFieldTaskStatusFilter(filter.id);
+                    setFieldTaskPage(1);
+                  }}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-semibold transition ${
+                    isActive ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {filter.label}
+                  <span className={`text-[10px] ${isActive ? 'text-blue-600' : 'text-slate-400'}`}>{filter.count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="space-y-2">
           {fieldTasks.length === 0 && <EmptyState>Belum ada task lapangan.</EmptyState>}
-          {fieldTasks.map((task) => {
-            const isOverdue = Boolean(!task.completed && task.dueDate && task.dueDate < todayIso);
-            const createdLabel = task.createdAt ? formatReportDate(parseReportDate(task.createdAt)) : '—';
-            const dueLabel = task.dueDate ? formatReportDate(parseReportDate(task.dueDate)) : '—';
+          {fieldTasks.length > 0 && filteredFieldTaskGroups.length === 0 && (
+            <EmptyState>Tidak ada task lapangan yang cocok dengan filter atau pencarian.</EmptyState>
+          )}
+          {visibleFieldTaskGroups.map((group) => {
+            const isExpanded = expandedFieldTaskJobIds.has(group.jobId);
+            const incompleteCount = group.tasks.filter((task) => !task.completed).length;
+            const groupJob = jobs.find((job) => job.id === group.jobId);
             return (
-              <div key={task.id} className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs ${isOverdue ? 'border-red-200 bg-red-50/40' : 'border-slate-200'}`}>
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-900">{task.jobNumber}</span>
-                    <span>· {task.description}</span>
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${task.completed ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'}`}>
-                      {task.completed ? 'Selesai' : 'Berjalan'}
+              <section key={group.jobId} className="overflow-hidden rounded-xl border border-slate-200">
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
+                  aria-controls={`field-task-group-${group.jobId}`}
+                  onClick={() => setExpandedFieldTaskJobIds((current) => {
+                    const next = new Set(current);
+                    if (next.has(group.jobId)) next.delete(group.jobId);
+                    else next.add(group.jobId);
+                    return next;
+                  })}
+                  className="flex w-full flex-wrap items-center justify-between gap-3 bg-white px-4 py-3 text-left transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400"
+                >
+                  <span className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-900">{group.jobNumber}</span>
+                    {group.customerName && <span className="text-xs text-slate-500">{group.customerName}</span>}
+                    <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">
+                      {group.tasks.length} task
                     </span>
-                    {isOverdue && (
-                      <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">Lewat Due Date</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2">
+                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                      incompleteCount ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'
+                    }`}>
+                      {incompleteCount ? `${incompleteCount} berjalan` : 'Semua selesai'}
+                    </span>
+                    <ChevronDown className={`h-4 w-4 text-slate-500 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                  </span>
+                </button>
+                {isExpanded && (
+                  <div id={`field-task-group-${group.jobId}`} className="space-y-2 border-t border-slate-100 bg-slate-50/50 p-3">
+                    {group.tasks.map((task) => {
+                      const isOverdue = Boolean(!task.completed && task.dueDate && task.dueDate < todayIso);
+                      const createdLabel = task.createdAt ? formatReportDate(parseReportDate(task.createdAt)) : '—';
+                      const dueLabel = task.dueDate ? formatReportDate(parseReportDate(task.dueDate)) : '—';
+                      return (
+                        <div key={task.id} className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-white p-3 text-xs ${isOverdue ? 'border-red-200 bg-red-50/40' : 'border-slate-200'}`}>
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-slate-900">{task.description}</span>
+                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${task.completed ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'}`}>
+                                {task.completed ? 'Selesai' : 'Berjalan'}
+                              </span>
+                              {isOverdue && (
+                                <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">Lewat Due Date</span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              Ops: <strong className="text-slate-700">{task.opsName || task.phone || 'Belum diisi'}</strong> · Tgl dibuat: <strong className="text-slate-700">{createdLabel}</strong> · Due date: <strong className={isOverdue ? 'text-red-700' : 'text-slate-700'}>{dueLabel}</strong>
+                            </p>
+                          </div>
+                          {!task.completed && <button type="button" onClick={() => runAction(() => completeFieldTask(task.id))} className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800">Selesaikan</button>}
+                        </div>
+                      );
+                    })}
+                    {groupJob && (
+                      inlineFieldTaskJobId === group.jobId && !isJobDone(groupJob) ? (
+                        <form
+                          onSubmit={(event) => handleAddFieldTaskToJob(event, groupJob)}
+                          className="rounded-lg border border-blue-200 bg-white p-3"
+                        >
+                          <div className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                            <label className="block space-y-1 text-xs font-semibold text-slate-700">
+                              Deskripsi task
+                              <input
+                                required
+                                autoFocus
+                                value={inlineFieldTaskForm.description}
+                                onChange={(event) => setInlineFieldTaskForm((current) => ({ ...current, description: event.target.value }))}
+                                placeholder="Deskripsi task lapangan"
+                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"
+                              />
+                            </label>
+                            <div className="space-y-1.5">
+                              <label className="block space-y-1 text-xs font-semibold text-slate-700">
+                                Nama Ops
+                                <select
+                                  required
+                                  value={inlineFieldTaskForm.opsSelection}
+                                  onChange={(event) => setInlineFieldTaskForm((current) => ({
+                                    ...current,
+                                    opsSelection: event.target.value,
+                                    customOpsName: event.target.value === 'other' ? current.customOpsName : '',
+                                  }))}
+                                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+                                >
+                                  <option value="">Pilih Nama Ops</option>
+                                  <option value="Agus">Agus</option>
+                                  <option value="Yanto">Yanto</option>
+                                  <option value="other">Lainnya</option>
+                                </select>
+                              </label>
+                              {inlineFieldTaskForm.opsSelection === 'other' && (
+                                <input
+                                  required
+                                  value={inlineFieldTaskForm.customOpsName}
+                                  onChange={(event) => setInlineFieldTaskForm((current) => ({ ...current, customOpsName: event.target.value }))}
+                                  placeholder="Ketik nama ops baru..."
+                                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"
+                                />
+                              )}
+                            </div>
+                            <label className="block space-y-1 text-xs font-semibold text-slate-700">
+                              Due Date
+                              <input
+                                required
+                                type="date"
+                                value={inlineFieldTaskForm.dueDate}
+                                onChange={(event) => setInlineFieldTaskForm((current) => ({ ...current, dueDate: event.target.value }))}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+                              />
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <button type="submit" className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-bold text-white hover:bg-blue-800">
+                                Simpan
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInlineFieldTaskJobId(null);
+                                  setInlineFieldTaskForm({ description: '', opsSelection: '', customOpsName: '', dueDate: '' });
+                                  setFormError('');
+                                }}
+                                className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          </div>
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isJobDone(groupJob)}
+                          title={isJobDone(groupJob) ? 'Job sudah selesai dan tidak dapat ditambahkan task.' : undefined}
+                          onClick={() => {
+                            setInlineFieldTaskJobId(group.jobId);
+                            setInlineFieldTaskForm({ description: '', opsSelection: '', customOpsName: '', dueDate: '' });
+                            setFormError('');
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 transition hover:bg-blue-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:hover:bg-slate-100"
+                        >
+                          <Plus className="h-3.5 w-3.5" /> Tambah Task di JO ini
+                        </button>
+                      )
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-500">
-                    Ops: <strong className="text-slate-700">{task.opsName || task.phone || 'Belum diisi'}</strong> · Tgl dibuat: <strong className="text-slate-700">{createdLabel}</strong> · Due date: <strong className={isOverdue ? 'text-red-700' : 'text-slate-700'}>{dueLabel}</strong>
-                  </p>
-                </div>
-                {!task.completed && <button onClick={() => runAction(() => completeFieldTask(task.id))} className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800">Selesaikan</button>}
-              </div>
+                )}
+              </section>
             );
           })}
         </div>
+        <PaginationControls
+          page={currentFieldTaskPage}
+          pageCount={fieldTaskPageCount}
+          totalItems={filteredFieldTaskGroups.length}
+          pageSize={WORKSPACE_LIST_PAGE_SIZE}
+          itemLabel="Job Order"
+          onPageChange={setFieldTaskPage}
+        />
       </Panel>
     </div>
     );
   };
 
-  const renderCustomsDocuments = () => (
-    <Panel title="Daftar dokumen pabean" subtitle="Nama dokumen dan status ditampilkan sebagai teks; tidak perlu mengunggah file di halaman ini.">
-      {documents.length === 0 && !jobs.some((job) => job.customsDocumentNotes)
-        ? <EmptyState>Belum ada dokumen pabean yang dicatat.</EmptyState>
-        : <div className="space-y-2">
-          {jobs.filter((job) => job.customsDocumentNotes).map((job) => (
-            <div key={`notes-${job.id}`} className="rounded-lg border p-3 text-xs">
-              <strong>{job.jobNo}</strong> · {job.customsDocumentNotes}
-            </div>
-          ))}
-          {documents.map((document) => (
-          <div key={document.id} className="rounded-lg border p-3 text-xs">
-            <strong>{document.jobNo}</strong> · {document.documentName} · {document.docType} · {document.status}
+  const renderEximDocumentForm = (job: Job) => {
+    const awaitingCostReview = isAwaitingAdditionalCostDecision(job);
+    const rows = customsDocumentDrafts[job.id] || [{
+      id: `${job.id}-new-document`,
+      documentNumber: '',
+      documentName: '',
+      issuedAt: '',
+    }];
+    const updateDocumentDraft = (
+      index: number,
+      field: keyof Omit<CustomsDocumentDraft, 'id'>,
+      value: string,
+    ) => {
+      setCustomsDocumentDrafts((current) => ({
+        ...current,
+        [job.id]: (current[job.id] || rows).map((row, rowIndex) => (
+          rowIndex === index ? { ...row, [field]: value } : row
+        )),
+      }));
+    };
+
+    return (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const customsDocuments = rows.map(({ documentNumber, documentName, issuedAt }) => ({
+            documentNumber,
+            documentName,
+            issuedAt,
+          }));
+          const saveDocuments = () => (
+            awaitingCostReview
+              ? addCustomsDocumentsToJob(job.id, customsDocuments)
+              : completeEximWork(job.id, customsDocuments)
+          );
+          if (runAction(saveDocuments)) {
+            setCustomsDocumentDrafts((current) => {
+              const next = { ...current };
+              delete next[job.id];
+              return next;
+            });
+            setSelectedEximDocumentJobId(null);
+            setEximDocumentPage(1);
+          }
+        }}
+        className="space-y-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <p className="text-sm font-bold text-slate-900">{job.jobNo} · {job.customerName}</p>
+            <p className="mt-1 text-xs text-slate-500">{job.serviceType} · {job.origin} → {job.destination}</p>
           </div>
-          ))}
-        </div>}
-    </Panel>
-  );
+          <button
+            type="button"
+            onClick={() => setSelectedCustomsDocumentHistoryJobId(job.id)}
+            className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] font-bold text-violet-700 hover:bg-violet-100"
+          >
+            <Clock3 className="h-3.5 w-3.5" /> Riwayat dokumen
+          </button>
+        </div>
+
+        <div className="grid items-end gap-3 md:grid-cols-3">
+          <div className="min-w-0 text-xs font-semibold text-slate-700">
+            <p className="mb-1">Incoterm dari quotation</p>
+            <p
+              title={job.incoterm || 'Belum diisi di quotation'}
+              className="flex h-11 w-full items-center overflow-hidden text-ellipsis whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-bold text-slate-800"
+            >
+              {job.incoterm || 'Belum diisi di quotation'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => openShipmentModal(job)}
+            className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
+          >
+            <Truck className="h-3.5 w-3.5" /> Update Info Shipment
+          </button>
+          <button type="submit" className="h-11 w-full rounded-lg bg-emerald-700 px-3 text-xs font-bold text-white">
+            {awaitingCostReview ? 'Simpan Dokumen' : 'Job Done'}
+          </button>
+        </div>
+
+        <div>
+          <p className="mb-2 text-xs font-bold text-slate-700">Dokumen pabean</p>
+          <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <table className="w-full min-w-[760px] text-left text-xs">
+              <thead className="bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="px-3 py-2 font-bold">Nomor dokumen</th>
+                  <th className="px-3 py-2 font-bold">Nama dokumen</th>
+                  <th className="px-3 py-2 font-bold">Tanggal diterbitkan</th>
+                  <th className="w-12 px-2 py-2" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map((row, index) => (
+                  <tr key={row.id}>
+                    <td className="px-2 py-2">
+                      <input
+                        required
+                        value={row.documentNumber}
+                        onChange={(event) => updateDocumentDraft(index, 'documentNumber', event.target.value)}
+                        aria-label={`Nomor dokumen ${index + 1} untuk ${job.jobNo}`}
+                        placeholder="Nomor dokumen"
+                        className="w-full rounded-md border border-slate-300 px-2.5 py-2"
+                      />
+                    </td>
+                    <td className="px-2 py-2">
+                      <input
+                        required
+                        value={row.documentName}
+                        onChange={(event) => updateDocumentDraft(index, 'documentName', event.target.value)}
+                        aria-label={`Nama dokumen ${index + 1} untuk ${job.jobNo}`}
+                        placeholder="Contoh: PIB, MBL, SPPB"
+                        className="w-full rounded-md border border-slate-300 px-2.5 py-2"
+                      />
+                    </td>
+                    <td className="px-2 py-2">
+                      <input
+                        required
+                        type="date"
+                        value={row.issuedAt}
+                        onChange={(event) => updateDocumentDraft(index, 'issuedAt', event.target.value)}
+                        aria-label={`Tanggal diterbitkan dokumen ${index + 1} untuk ${job.jobNo}`}
+                        className="w-full rounded-md border border-slate-300 px-2.5 py-2"
+                      />
+                    </td>
+                    <td className="px-2 py-2">
+                      {rows.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomsDocumentDrafts((current) => ({
+                            ...current,
+                            [job.id]: rows.filter((_, rowIndex) => rowIndex !== index),
+                          }))}
+                          aria-label={`Hapus baris dokumen ${index + 1} untuk ${job.jobNo}`}
+                          className="rounded-md border border-red-200 p-2 text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCustomsDocumentDrafts((current) => ({
+              ...current,
+              [job.id]: [...rows, createCustomsDocumentDraft()],
+            }))}
+            className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100"
+          >
+            <Plus className="h-3.5 w-3.5" /> Tambah baris dokumen
+          </button>
+        </div>
+      </form>
+    );
+  };
 
   const renderExim = () => {
     const eximJobs = jobs.filter((job) => job.workflowStage === 'exim_work');
-    const jobsAwaitingCostReview = jobs.filter((job) => job.workflowStage === 'needs_extra_cost_decision');
+    const jobsAwaitingCostReview = jobs.filter(isAwaitingAdditionalCostDecision);
+    const tableJobs = jobs.filter((job) => (
+      job.workflowStage === 'exim_work' || isAwaitingAdditionalCostDecision(job)
+    ));
+    const customsDocumentHistoryJob = jobs.find((job) => job.id === selectedCustomsDocumentHistoryJobId);
+    const customsDocumentHistory = customsDocumentHistoryJob
+      ? getJobCustomsDocumentHistory(customsDocumentHistoryJob)
+      : [];
+    const getListedDocuments = (job: Job) => {
+      const enteredDrafts = (customsDocumentDrafts[job.id] || []).filter((row) => (
+        row.documentNumber.trim() || row.documentName.trim() || row.issuedAt.trim()
+      ));
+      return enteredDrafts.length ? enteredDrafts : getJobCustomsDocumentHistory(job);
+    };
+    const hasDocuments = (job: Job) => getListedDocuments(job).length > 0;
+    const withoutDocumentsCount = eximJobs.filter((job) => !hasDocuments(job)).length;
+    const withDocumentsCount = eximJobs.filter(hasDocuments).length;
+    const filteredEximJobs = eximDocumentStatusFilter === 'all'
+      ? tableJobs
+      : eximDocumentStatusFilter === 'awaiting-cost-review'
+        ? jobsAwaitingCostReview
+        : eximJobs.filter((job) => (
+            (eximDocumentStatusFilter === 'without-documents' && !hasDocuments(job))
+            || (eximDocumentStatusFilter === 'with-documents' && hasDocuments(job))
+          ));
+    const eximDocumentPageCount = Math.max(1, Math.ceil(filteredEximJobs.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentEximDocumentPage = Math.min(eximDocumentPage, eximDocumentPageCount);
+    const visibleDocumentJobs = filteredEximJobs.slice(
+      (currentEximDocumentPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentEximDocumentPage * WORKSPACE_LIST_PAGE_SIZE,
+    );
+    const selectedEximDocumentJob = tableJobs.find((job) => job.id === selectedEximDocumentJobId);
+
     return (
       <div className="space-y-4">
-      {jobsAwaitingCostReview.length > 0 && (
-        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4">
-          <p className="text-sm font-bold text-amber-900">Job Done · menunggu pemeriksaan biaya</p>
-          <p className="mt-1 text-xs text-amber-800">Pekerjaan sudah diteruskan ke Sales Support untuk konfirmasi apakah ada biaya tambahan lapangan.</p>
-          <ul className="mt-2 space-y-1 text-xs font-semibold text-amber-900">
-            {jobsAwaitingCostReview.map((job) => <li key={job.id}>{job.jobNo} · {job.customerName}</li>)}
-          </ul>
-        </div>
-      )}
-      <Panel title="Dokumen & Incoterm" subtitle="Lengkapi dokumen pengiriman (misalnya MBL, HBL, atau SPPB) dan Incoterm, lalu tandai pekerjaan sebagai Job Done.">
-        <div className="space-y-3">
-          {eximJobs.length === 0 && <EmptyState>Tidak ada job yang menunggu Exim.</EmptyState>}
-          {eximJobs.map((job) => (
-            <form key={job.id} onSubmit={(event) => {
-              event.preventDefault();
-              runAction(() => completeEximWork(
-                job.id,
-                incoterms[job.id] || '',
-                documentsConfirmed[job.id] || false,
-                customsDocumentNotes[job.id] ?? job.customsDocumentNotes ?? '',
-              ));
-            }} className="rounded-xl border p-4">
-              <p className="text-sm font-bold">{job.jobNo} · {job.customerName}</p>
-              <p className="mt-1 text-xs text-slate-500">{job.serviceType} · {job.origin} → {job.destination}</p>
-              <label className="mt-3 block text-xs font-semibold">Daftar dokumen pabean
-                <textarea required rows={2} value={customsDocumentNotes[job.id] ?? job.customsDocumentNotes ?? ''} onChange={(event) => setCustomsDocumentNotes({ ...customsDocumentNotes, [job.id]: event.target.value })} placeholder="Contoh: PIB, Invoice, Packing List" className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+        <Panel title="Daftar Job Order" subtitle="Kelola dokumen pabean per Job Order. Pilih Job untuk mengisi atau melihat detail dokumennya.">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="exim-document-status-filter"
+                className="text-xs font-semibold text-slate-700"
+              >
+                Filter status
               </label>
-              <div className="mt-3 flex flex-wrap items-end gap-4">
-                <label className="text-xs font-semibold">Incoterm
-                  <select required value={incoterms[job.id] ?? job.incoterm ?? ''} onChange={(event) => setIncoterms({ ...incoterms, [job.id]: event.target.value })} className="mt-1 block rounded-lg border border-slate-300 px-3 py-2 text-sm">
-                    <option value="">Pilih Incoterm</option>
-                    {incotermOptions.map((term) => <option key={term} value={term}>{term}</option>)}
-                  </select>
-                </label>
-                <label className="flex items-center gap-2 text-xs font-semibold">
-                  <input type="checkbox" checked={documentsConfirmed[job.id] || false} onChange={(event) => setDocumentsConfirmed({ ...documentsConfirmed, [job.id]: event.target.checked })} />
-                  Dokumen pengiriman lengkap
-                </label>
-                <button
-                  type="button"
-                  onClick={() => openShipmentModal(job)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                >
-                  <Truck className="h-3.5 w-3.5" /> Update Info Shipment
-                </button>
-                <button type="submit" className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white">Job Done</button>
-              </div>
-            </form>
-          ))}
-        </div>
-      </Panel>
+              <select
+                id="exim-document-status-filter"
+                aria-label="Filter status dokumen"
+                value={eximDocumentStatusFilter}
+                onChange={(event) => {
+                  setEximDocumentStatusFilter(event.target.value as typeof eximDocumentStatusFilter);
+                  setEximDocumentPage(1);
+                }}
+                className="h-9 w-[260px] max-w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+              >
+                {([
+                  { id: 'all', label: 'Semua', count: tableJobs.length },
+                  { id: 'without-documents', label: 'Belum Ada Dokumen', count: withoutDocumentsCount },
+                  { id: 'with-documents', label: 'Sudah Ada Dokumen', count: withDocumentsCount },
+                  { id: 'awaiting-cost-review', label: 'Menunggu Cek Biaya', count: jobsAwaitingCostReview.length },
+                ] as const).map((filter) => (
+                  <option key={filter.id} value={filter.id}>{filter.label} ({filter.count})</option>
+                ))}
+              </select>
+            </div>
+            <span className="inline-flex items-center text-xs font-medium text-slate-500">
+              Menampilkan {filteredEximJobs.length} dari {tableJobs.length} Job
+            </span>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full min-w-[1040px] table-fixed text-left text-xs">
+              <colgroup>
+                <col className="w-[35%]" />
+                <col className="w-[18%]" />
+                <col className="w-[25%]" />
+                <col className="w-[220px]" />
+              </colgroup>
+              <thead className="bg-slate-50/80">
+                <tr>
+                  <th className="border-b border-slate-100 px-3 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500">Job Order & Customer</th>
+                  <th className="border-b border-slate-100 px-3 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500">Incoterm</th>
+                  <th className="border-b border-slate-100 px-3 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500">Dokumen Tercatat</th>
+                  <th className="border-b border-slate-100 px-3 py-3 text-right text-[10px] font-bold uppercase tracking-wide text-slate-500">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {visibleDocumentJobs.map((job) => {
+                  const listedDocuments = getListedDocuments(job);
+                  const awaitingCostReview = isAwaitingAdditionalCostDecision(job);
+
+                  return (
+                    <tr key={job.id} className="align-middle transition-colors hover:bg-slate-50/70">
+                      <td className="align-middle px-3 py-3">
+                        <p className="font-bold text-slate-900">{job.jobNo}</p>
+                        <p className="mt-1 font-semibold text-slate-800">{job.customerName}</p>
+                        <p className="mt-1 text-[10px] text-slate-500">{job.origin} → {job.destination}</p>
+                        {awaitingCostReview && (
+                          <span className="mt-1.5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800">
+                            Job Done · Menunggu Cek Biaya
+                          </span>
+                        )}
+                      </td>
+                      <td className="align-middle px-3 py-3">
+                        {job.incoterm ? (
+                          <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[10px] font-bold text-blue-700">{job.incoterm}</span>
+                        ) : (
+                          <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-700">Belum diisi</span>
+                        )}
+                      </td>
+                      <td className="align-middle px-3 py-3">
+                        {listedDocuments.length ? (
+                          <span className="font-semibold text-slate-700">{listedDocuments.length} dokumen</span>
+                        ) : (
+                          <span className="text-slate-400">Belum ada dokumen</span>
+                        )}
+                      </td>
+                      <td className="align-middle px-3 py-3">
+                        <div className="flex items-center justify-end gap-2 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCustomsDocumentHistoryJobId(job.id)}
+                            title="Riwayat Dokumen"
+                            aria-label={`Riwayat Dokumen ${job.jobNo}`}
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+                          >
+                            <Clock3 className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedEximDocumentJobId(job.id)}
+                            className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Tambah Dokumen
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {visibleDocumentJobs.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-sm text-slate-500">
+                      {tableJobs.length === 0
+                        ? 'Tidak ada Job Order yang menunggu Exim.'
+                        : 'Tidak ada Job Order dengan status dokumen ini.'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <PaginationControls
+            page={currentEximDocumentPage}
+            pageCount={eximDocumentPageCount}
+            totalItems={filteredEximJobs.length}
+            pageSize={WORKSPACE_LIST_PAGE_SIZE}
+            itemLabel="Job Order"
+            onPageChange={setEximDocumentPage}
+          />
+        </Panel>
+
+        {selectedEximDocumentJob && (
+          <Modal
+            isOpen
+            onClose={() => setSelectedEximDocumentJobId(null)}
+            title={`Tambah Dokumen · ${selectedEximDocumentJob.jobNo}`}
+            maxWidth="5xl"
+          >
+            {renderEximDocumentForm(selectedEximDocumentJob)}
+          </Modal>
+        )}
+
+        <Modal
+          isOpen={Boolean(customsDocumentHistoryJob)}
+          onClose={() => setSelectedCustomsDocumentHistoryJobId(null)}
+          title={`Riwayat Dokumen · ${customsDocumentHistoryJob?.jobNo || ''}`}
+          maxWidth="2xl"
+        >
+          {customsDocumentHistory.length ? (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[620px] text-left text-xs">
+                <thead className="bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2 font-bold">Nomor dokumen</th>
+                    <th className="px-3 py-2 font-bold">Nama dokumen</th>
+                    <th className="px-3 py-2 font-bold">Tanggal diterbitkan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {customsDocumentHistory.map((entry) => (
+                    <tr key={entry.id}>
+                      <td className="px-3 py-3 font-semibold text-slate-800">{entry.documentNumber || '—'}</td>
+                      <td className="px-3 py-3">
+                        <p className="font-semibold text-slate-800">{entry.documentName}</p>
+                        <p className="mt-1 text-[10px] text-slate-500">
+                          Dicatat {formatHistoryTimestamp(entry.recordedAt)} · {entry.recordedBy}
+                        </p>
+                      </td>
+                      <td className="px-3 py-3 text-slate-700">{entry.issuedAt || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState>Belum ada dokumen yang dimasukkan untuk Job ini.</EmptyState>
+          )}
+        </Modal>
       </div>
     );
   };
@@ -3237,7 +4231,10 @@ export const WorkflowWorkspace: React.FC = () => {
           type="month"
           value={invoiceFromMonth}
           max={invoiceToMonth || undefined}
-          onChange={(event) => setInvoiceFromMonth(event.target.value)}
+          onChange={(event) => {
+            setInvoiceFromMonth(event.target.value);
+            setAdminInvoicePage(1);
+          }}
           className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
         />
       </label>
@@ -3247,7 +4244,10 @@ export const WorkflowWorkspace: React.FC = () => {
           type="month"
           value={invoiceToMonth}
           min={invoiceFromMonth || undefined}
-          onChange={(event) => setInvoiceToMonth(event.target.value)}
+          onChange={(event) => {
+            setInvoiceToMonth(event.target.value);
+            setAdminInvoicePage(1);
+          }}
           className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
         />
       </label>
@@ -3255,7 +4255,10 @@ export const WorkflowWorkspace: React.FC = () => {
         Customer
         <select
           value={invoiceCustomerFilter}
-          onChange={(event) => setInvoiceCustomerFilter(event.target.value)}
+          onChange={(event) => {
+            setInvoiceCustomerFilter(event.target.value);
+            setAdminInvoicePage(1);
+          }}
           className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
         >
           <option value="all">Semua customer</option>
@@ -3268,7 +4271,10 @@ export const WorkflowWorkspace: React.FC = () => {
         Cari invoice / job / customer
         <input
           value={invoiceSearch}
-          onChange={(event) => setInvoiceSearch(event.target.value)}
+          onChange={(event) => {
+            setInvoiceSearch(event.target.value);
+            setAdminInvoicePage(1);
+          }}
           placeholder="Masukkan nomor atau nama"
           className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
         />
@@ -3282,156 +4288,99 @@ export const WorkflowWorkspace: React.FC = () => {
   );
 
   const renderAdmin = () => {
-    const readyJobs = jobs.filter((job) => job.workflowStage === 'ready_for_invoice');
-    const completedInvoiceJobs = jobs.filter((job) => ['ready_for_invoice', 'invoiced'].includes(job.workflowStage));
-    const unpaidInvoices = invoices.filter((invoice) => invoice.outstandingBalance > 0);
-    const overdueInvoices = unpaidInvoices.filter((invoice) => isInvoiceOverdue(invoice.dueDate, invoice.outstandingBalance));
-    const outstandingAmount = unpaidInvoices.reduce((sum, invoice) => sum + invoice.outstandingBalance, 0);
     const filteredAdminInvoices = filterInvoices(invoices)
       .sort((left, right) => {
+        if (invoiceSortField === 'newest') {
+          const difference = getCreatedAtTimestamp(right.createdAt, right.issueDate)
+            - getCreatedAtTimestamp(left.createdAt, left.issueDate);
+          return invoiceSortDirection === 'asc' ? -difference : difference;
+        }
         const difference = left[invoiceSortField] - right[invoiceSortField];
         return invoiceSortDirection === 'asc' ? difference : -difference;
       });
-    const showReadyJobsOnly = selectedBillingSummary === 'readyJobs';
-    const displayedInvoiceJobs = showReadyJobsOnly ? readyJobs : completedInvoiceJobs;
-    const handleBillingSummaryClick = (
-      selection: 'readyJobs' | 'totalInvoices' | 'unpaidInvoices' | 'outstanding',
-    ) => {
-      setSelectedBillingSummary(selection);
-      if (selection === 'readyJobs') return;
+    const adminInvoicePageCount = Math.max(1, Math.ceil(filteredAdminInvoices.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentAdminInvoicePage = Math.min(adminInvoicePage, adminInvoicePageCount);
+    const visibleAdminInvoices = filteredAdminInvoices.slice(
+      (currentAdminInvoicePage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentAdminInvoicePage * WORKSPACE_LIST_PAGE_SIZE,
+    );
+    const getDebitNoteInvoice = (note: DebitNote) => invoices.find((invoice) => (
+      invoice.id === note.invoiceId || invoice.invoiceNo === note.invoiceNumber
+    ));
+    const debitNoteSearchTerm = debitNoteSearch.trim().toLocaleLowerCase('id');
+    const filteredDebitNotes = debitNotes.filter((note) => {
+      const invoice = getDebitNoteInvoice(note);
+      if (debitNoteStatusFilter === 'unpaid' && (!invoice || invoice.outstandingBalance <= 0)) return false;
+      if (debitNoteStatusFilter === 'overdue' && (!invoice || !isInvoiceOverdue(invoice.dueDate, invoice.outstandingBalance))) return false;
+      if (debitNoteStatusFilter === 'paid' && (!invoice || invoice.outstandingBalance > 0)) return false;
+      if (debitNoteCustomerFilter !== 'all' && note.customerName !== debitNoteCustomerFilter) return false;
 
-      setInvoiceStatusFilter(selection === 'totalInvoices' ? 'all' : 'unpaid');
-      setInvoiceFromMonth('');
-      setInvoiceToMonth('');
-      setInvoiceCustomerFilter('all');
-      setInvoiceSearch('');
-      if (selection === 'outstanding') {
-        setInvoiceSortField('outstandingBalance');
-        setInvoiceSortDirection('desc');
-      }
-    };
+      const createdMonth = /^\d{4}-(0[1-9]|1[0-2])/.test(note.createdAt) ? note.createdAt.slice(0, 7) : '';
+      if (debitNoteFromMonth && (!createdMonth || createdMonth < debitNoteFromMonth)) return false;
+      if (debitNoteToMonth && (!createdMonth || createdMonth > debitNoteToMonth)) return false;
+      if (debitNoteFromMonth && debitNoteToMonth && debitNoteFromMonth > debitNoteToMonth) return false;
+
+      return !debitNoteSearchTerm || [
+        note.debitNoteNo || '',
+        note.invoiceNumber,
+        note.jobNumber,
+        note.customerName,
+        note.reason,
+      ].some((value) => value.toLocaleLowerCase('id').includes(debitNoteSearchTerm));
+    }).sort((left, right) => (
+      getCreatedAtTimestamp(right.createdAt) - getCreatedAtTimestamp(left.createdAt)
+    ));
+    const debitNotePageCount = Math.max(1, Math.ceil(filteredDebitNotes.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentDebitNotePage = Math.min(debitNotePage, debitNotePageCount);
+    const visibleDebitNotes = filteredDebitNotes.slice(
+      (currentDebitNotePage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentDebitNotePage * WORKSPACE_LIST_PAGE_SIZE,
+    );
     return (
       <div className="space-y-5">
         {activeTab !== 'debit-notes' && (
           <>
-        <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Ringkasan billing dan invoice">
-          {[
-            { selection: 'readyJobs' as const, label: 'Job siap invoice', value: readyJobs.length, detail: 'Menunggu dibuatkan tagihan', icon: BriefcaseBusiness, tone: 'bg-emerald-50 text-emerald-600' },
-            { selection: 'totalInvoices' as const, label: 'Total invoice', value: invoices.length, detail: 'Invoice tercatat', icon: FileText, tone: 'bg-blue-50 text-blue-600' },
-            { selection: 'unpaidInvoices' as const, label: 'Belum lunas', value: unpaidInvoices.length, detail: `${overdueInvoices.length} sudah jatuh tempo`, icon: Clock3, tone: 'bg-amber-50 text-amber-700' },
-            { selection: 'outstanding' as const, label: 'Sisa piutang', value: currency(outstandingAmount), detail: 'Total tagihan yang belum lunas', icon: Wallet, tone: 'bg-rose-50 text-rose-600' },
-          ].map(({ selection, label, value, detail, icon: Icon, tone }) => {
-            const content = (
-              <>
-                <div className="flex items-start justify-between gap-3">
-                  <p className="text-xs font-bold text-slate-600">{label}</p>
-                  <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tone}`}><Icon className="h-5 w-5" /></span>
-                </div>
-                <p className="mt-2 break-words text-2xl font-black leading-tight text-slate-900">{value}</p>
-                <p className="mt-1 text-xs text-slate-500">{detail}</p>
-              </>
-            );
-            const isSelected = selectedBillingSummary === selection;
-            const cardClassName = `cursor-pointer rounded-xl border p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-red-200 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
-              isSelected ? 'border-red-300 bg-red-50/50' : 'border-slate-200 bg-white'
-            }`;
-
-            return (
-              <button
-                key={label}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => handleBillingSummaryClick(selection)}
-                className={cardClassName}
-              >
-                {content}
-              </button>
-            );
-          })}
+        <section>
+          <Panel
+            title="Buat invoice"
+            subtitle="Input tabel invoice secara manual seperti Quotation: tambah kategori, kolom, baris, serta kurs mata uang ke IDR lalu cetak PDF sesuai format FM-706-1."
+          >
+            <InvoiceEditor
+              key={`manual-inv-${manualInvoiceResetKey}`}
+              customers={customers}
+              jobs={jobs}
+              nextSequenceNumber={invoices.length + 1}
+              onSave={(draft, selectedJobId) => {
+                const ok = selectedJobId
+                  ? runAction(() => createInvoiceForJob(selectedJobId, draft))
+                  : runAction(() => createManualInvoice(draft));
+                if (ok) {
+                  setManualInvoiceResetKey((k) => k + 1);
+                  setInvoiceSortField('newest');
+                  setInvoiceSortDirection('desc');
+                  setAdminInvoicePage(1);
+                  setSuccessMessage('Invoice berhasil diterbitkan dan siap dicetak.');
+                }
+              }}
+            />
+          </Panel>
         </section>
-        {(!selectedBillingSummary || showReadyJobsOnly) && <section>
+        <section>
         <Panel
-          title={showReadyJobsOnly ? 'Job siap invoice' : 'Job selesai & siap ditagih'}
-          subtitle={showReadyJobsOnly
-            ? 'Daftar pekerjaan yang menunggu dibuatkan tagihan.'
-            : 'Status pekerjaan yang sudah selesai dan tindakan untuk membuat invoice.'}
-        >
-          <div className="space-y-3">
-            {showReadyJobsOnly && (
-              <button
-                type="button"
-                onClick={() => setSelectedBillingSummary(null)}
-                className="text-xs font-semibold text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-slate-900"
-              >
-                Tampilkan semua job selesai
-              </button>
-            )}
-            {displayedInvoiceJobs.length === 0 && (
-              <EmptyState>{showReadyJobsOnly ? 'Belum ada job yang siap dibuatkan invoice.' : 'Belum ada pekerjaan selesai.'}</EmptyState>
-            )}
-            {displayedInvoiceJobs.map((job) => (
-              <div key={job.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
-                <div>
-                  <p className="text-sm font-bold text-slate-900">{job.jobNo} · {job.customerName}</p>
-                  <p className="mt-1 text-xs text-slate-500">{job.incoterm || 'Incoterm belum tersedia'} · Harga quotation {currency(job.sellingPrice)} + biaya tambahan {currency(job.additionalCost)}</p>
-                </div>
-                {job.workflowStage === 'ready_for_invoice' ? (
-                  <button
-                    type="button"
-                    onClick={() => setInvoiceEditorTarget({ mode: 'create', job })}
-                    className="rounded-lg bg-red-700 px-3 py-2 text-xs font-bold text-white transition hover:bg-red-800"
-                  >
-                    Buat invoice
-                  </button>
-                ) : (
-                  <span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700">Invoice sudah dibuat</span>
-                )}
-              </div>
-            ))}
-          </div>
-        </Panel>
-        </section>}
-        {!selectedBillingSummary && (
-        <Panel
-          title="Buat invoice"
-          subtitle="Input tabel invoice secara manual seperti Quotation: tambah kategori, kolom, baris, serta kurs mata uang ke IDR lalu cetak PDF sesuai format FM-706-1."
-        >
-          <InvoiceEditor
-            key={`manual-inv-${manualInvoiceResetKey}`}
-            customers={customers}
-            jobs={jobs}
-            nextSequenceNumber={invoices.length + 1}
-            onSave={(draft, selectedJobId) => {
-              const ok = selectedJobId
-                ? runAction(() => createInvoiceForJob(selectedJobId, draft))
-                : runAction(() => createManualInvoice(draft));
-              if (ok) {
-                setManualInvoiceResetKey((k) => k + 1);
-                setSuccessMessage('Invoice berhasil diterbitkan dan siap dicetak.');
-              }
-            }}
-          />
-        </Panel>
-        )}
-        {(!selectedBillingSummary || !showReadyJobsOnly) && <section>
-        <Panel
-          title={selectedBillingSummary === 'unpaidInvoices'
-            ? 'Daftar Invoice Belum Lunas'
-            : selectedBillingSummary === 'outstanding'
-              ? 'Daftar Invoice dengan Sisa Piutang'
-              : 'Daftar invoice'}
-          subtitle={selectedBillingSummary === 'totalInvoices'
-            ? 'Menampilkan seluruh invoice yang tercatat.'
-            : selectedBillingSummary === 'unpaidInvoices'
-              ? 'Menampilkan invoice yang masih memiliki tagihan belum lunas.'
-              : selectedBillingSummary === 'outstanding'
-                ? 'Invoice dengan sisa tagihan, diurutkan dari piutang terbesar.'
-                : 'Gunakan filter status dan pilih judul nominal untuk mengurutkan daftar.'}
+          title="Daftar Invoice"
+          subtitle="Daftar invoice tercatat beserta status pembayaran dan pengiriman."
         >
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <label className="text-xs font-semibold text-slate-600">
               Filter status
-              <select value={invoiceStatusFilter} onChange={(event) => setInvoiceStatusFilter(event.target.value as typeof invoiceStatusFilter)} className="ml-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
+              <select
+                value={invoiceStatusFilter}
+                onChange={(event) => {
+                  setInvoiceStatusFilter(event.target.value as typeof invoiceStatusFilter);
+                  setAdminInvoicePage(1);
+                }}
+                className="ml-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+              >
                 <option value="all">Semua</option>
                 <option value="unpaid">Belum lunas</option>
                 <option value="overdue">Jatuh tempo</option>
@@ -3450,7 +4399,22 @@ export const WorkflowWorkspace: React.FC = () => {
                     <th className="p-3">No. Invoice</th>
                     <th className="p-3">No. Job</th>
                     <th className="p-3">Customer</th>
-                    <th className="p-3">Tgl Dibuat</th>
+                    <th className="p-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (invoiceSortField === 'newest') {
+                            setInvoiceSortDirection(invoiceSortDirection === 'asc' ? 'desc' : 'asc');
+                          } else {
+                            setInvoiceSortField('newest');
+                            setInvoiceSortDirection('desc');
+                          }
+                          setAdminInvoicePage(1);
+                        }}
+                      >
+                        Tgl Dibuat {invoiceSortField === 'newest' ? `(${invoiceSortDirection})` : ''}
+                      </button>
+                    </th>
                     <th className="p-3">Tgl Kirim</th>
                     <th className="p-3">Jatuh Tempo</th>
                     <th className="p-3 text-right">
@@ -3485,7 +4449,7 @@ export const WorkflowWorkspace: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredAdminInvoices.map((invoice) => (
+                  {visibleAdminInvoices.map((invoice) => (
                     <React.Fragment key={invoice.id}>
                         <tr className="transition-colors hover:bg-slate-50/80">
                           <td className="p-3 font-bold text-red-700">{invoice.invoiceNo}</td>
@@ -3535,35 +4499,15 @@ export const WorkflowWorkspace: React.FC = () => {
                               >
                                 {expandedInvoiceId === invoice.id ? 'Tutup' : 'Rincian'}
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setInvoiceEditorTarget({ mode: 'edit', invoice })}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50"
-                              >
-                                <Pencil className="h-3 w-3" /> Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const cust = customers.find((c) => c.companyName === invoice.customerName);
-                                  const termDays = extractCreditTermDays(cust?.creditTerms);
-                                  const initialSent = invoice.sentDate || toIsoDate();
-                                  setSendInvoiceDate(initialSent);
-                                  setSendInvoiceDueDate(
-                                    invoice.deliveryStatus === 'sent' && /^\d{4}-\d{2}-\d{2}$/.test(invoice.dueDate)
-                                      ? invoice.dueDate
-                                      : addDaysToIsoDate(initialSent, termDays),
-                                  );
-                                  setSendInvoiceTarget(invoice);
-                                }}
-                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-bold ${
-                                  invoice.deliveryStatus === 'sent'
-                                    ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                    : 'bg-blue-700 text-white hover:bg-blue-800'
-                                }`}
-                              >
-                                <Send className="h-3 w-3" /> {invoice.deliveryStatus === 'sent' ? 'Ubah Tgl Kirim' : 'Kirim'}
-                              </button>
+                              {invoice.outstandingBalance > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setInvoiceEditorTarget({ mode: 'edit', invoice })}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50"
+                                >
+                                  <Pencil className="h-3 w-3" /> Edit
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3598,11 +4542,20 @@ export const WorkflowWorkspace: React.FC = () => {
                 </tbody>
               </table>
             </div>}
+          <PaginationControls
+            page={currentAdminInvoicePage}
+            pageCount={adminInvoicePageCount}
+            totalItems={filteredAdminInvoices.length}
+            pageSize={WORKSPACE_LIST_PAGE_SIZE}
+            itemLabel="invoice"
+            onPageChange={setAdminInvoicePage}
+          />
         </Panel>
-        </section>}
+        </section>
           </>
         )}
         {activeTab === 'debit-notes' && (
+        <>
         <Panel title="Debit note" subtitle="Buat dan cetak Debit Note sesuai format FM-706-1.">
           <div className="mb-5 rounded-xl border border-slate-100 bg-slate-50/70 p-4">
             <h3 className="text-xs font-bold text-slate-800">Buat debit note</h3>
@@ -3793,35 +4746,142 @@ export const WorkflowWorkspace: React.FC = () => {
               </div>
             </form>
           </div>
+        </Panel>
+        <Panel title="Daftar DO" subtitle="Daftar debit note beserta invoice, customer, rincian, dan status pembayarannya.">
+          {debitNotes.length > 0 && (
+            <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <label className="text-xs font-semibold text-slate-600">
+                Status invoice
+                <select
+                  value={debitNoteStatusFilter}
+                  onChange={(event) => {
+                    setDebitNoteStatusFilter(event.target.value as typeof debitNoteStatusFilter);
+                    setDebitNotePage(1);
+                  }}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                >
+                  <option value="all">Semua status</option>
+                  <option value="unpaid">Belum lunas</option>
+                  <option value="overdue">Jatuh tempo</option>
+                  <option value="paid">Lunas</option>
+                </select>
+              </label>
+              <label className="text-xs font-semibold text-slate-600">
+                Customer
+                <select
+                  value={debitNoteCustomerFilter}
+                  onChange={(event) => {
+                    setDebitNoteCustomerFilter(event.target.value);
+                    setDebitNotePage(1);
+                  }}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                >
+                  <option value="all">Semua customer</option>
+                  {Array.from(new Set(debitNotes.map((note) => note.customerName)))
+                    .sort((left, right) => left.localeCompare(right, 'id'))
+                    .map((customerName) => <option key={customerName} value={customerName}>{customerName}</option>)}
+                </select>
+              </label>
+              <label className="text-xs font-semibold text-slate-600">
+                Dari bulan dibuat
+                <input
+                  type="month"
+                  value={debitNoteFromMonth}
+                  max={debitNoteToMonth || undefined}
+                  onChange={(event) => {
+                    setDebitNoteFromMonth(event.target.value);
+                    setDebitNotePage(1);
+                  }}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                />
+              </label>
+              <label className="text-xs font-semibold text-slate-600">
+                Sampai bulan dibuat
+                <input
+                  type="month"
+                  value={debitNoteToMonth}
+                  min={debitNoteFromMonth || undefined}
+                  onChange={(event) => {
+                    setDebitNoteToMonth(event.target.value);
+                    setDebitNotePage(1);
+                  }}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                />
+              </label>
+              <label className="text-xs font-semibold text-slate-600 sm:col-span-2 xl:col-span-4">
+                Cari debit note / invoice / job / customer
+                <input
+                  value={debitNoteSearch}
+                  onChange={(event) => {
+                    setDebitNoteSearch(event.target.value);
+                    setDebitNotePage(1);
+                  }}
+                  placeholder="Masukkan nomor atau nama"
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                />
+              </label>
+              <p className="text-xs text-slate-500 sm:col-span-2 xl:col-span-4">
+                Menampilkan {filteredDebitNotes.length} dari {debitNotes.length} debit note
+              </p>
+            </div>
+          )}
           {debitNotes.length === 0
             ? <EmptyState>Belum ada debit note.</EmptyState>
-            : <div className="grid gap-2 md:grid-cols-2">{debitNotes.map((note) => (
-              <div key={note.id} className="rounded-xl border border-slate-100 p-4 text-xs">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="font-bold text-slate-900">{note.debitNoteNo || note.invoiceNumber} · {note.customerName}</p>
-                    <p className="mt-1 text-slate-500">Invoice {note.invoiceNumber} · Job {note.jobNumber} · {formatDisplayDateId(note.createdAt)}</p>
-                    <p className="mt-2 text-slate-600">{note.reason}</p>
-                  </div>
-                  <div className="flex flex-col items-end gap-2">
-                    <strong className="shrink-0 text-rose-700">{currency(note.amount)}</strong>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const inv = invoices.find((i) => i.id === note.invoiceId || i.invoiceNo === note.invoiceNumber);
-                        const cust = customers.find((c) => c.companyName === note.customerName);
-                        const job = jobs.find((j) => j.jobNo === note.jobNumber);
-                        runAction(() => printDebitNoteDocument(note, inv, cust, job));
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
-                    >
-                      <Printer className="h-3 w-3" /> Cetak DN
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}</div>}
+            : filteredDebitNotes.length === 0
+              ? <EmptyState>Tidak ada debit note yang cocok dengan filter.</EmptyState>
+            : <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full min-w-[900px] text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500">
+                  <tr>
+                    <th className="p-3">No. Debit Note</th>
+                    <th className="p-3">Invoice</th>
+                    <th className="p-3">Job</th>
+                    <th className="p-3">Customer</th>
+                    <th className="p-3">Tanggal</th>
+                    <th className="p-3">Rincian</th>
+                    <th className="p-3 text-right">Jumlah</th>
+                    <th className="p-3 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleDebitNotes.map((note) => (
+                    <tr key={note.id} className="hover:bg-slate-50/70">
+                      <td className="p-3 font-bold text-red-700">{note.debitNoteNo || note.invoiceNumber}</td>
+                      <td className="p-3 font-medium text-slate-700">{note.invoiceNumber}</td>
+                      <td className="p-3 font-medium text-slate-700">{note.jobNumber}</td>
+                      <td className="p-3 font-semibold text-slate-900">{note.customerName}</td>
+                      <td className="p-3 text-slate-600">{formatDisplayDateId(note.createdAt)}</td>
+                      <td className="p-3 text-slate-600">{note.reason}</td>
+                      <td className="p-3 text-right font-bold text-rose-700">{currency(note.amount)}</td>
+                      <td className="p-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const inv = getDebitNoteInvoice(note);
+                            const cust = customers.find((c) => c.companyName === note.customerName);
+                            const job = jobs.find((j) => j.jobNo === note.jobNumber);
+                            runAction(() => printDebitNoteDocument(note, inv, cust, job));
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Printer className="h-3 w-3" /> Cetak
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>}
+          <PaginationControls
+            page={currentDebitNotePage}
+            pageCount={debitNotePageCount}
+            totalItems={filteredDebitNotes.length}
+            pageSize={WORKSPACE_LIST_PAGE_SIZE}
+            itemLabel="debit note"
+            onPageChange={setDebitNotePage}
+          />
         </Panel>
+        </>
         )}
       </div>
     );
@@ -3838,6 +4898,33 @@ export const WorkflowWorkspace: React.FC = () => {
     const soaData = selectedCustomerName
       ? buildCustomerSoaData(selectedCustomerName, invoices, debitNotes, soaAsOfDate, selectedCustomer)
       : null;
+    const soaSearchTerm = soaSearch.trim().toLocaleLowerCase('id');
+    const filteredSoaRows = (soaData?.rows || []).filter((row) => {
+      if (soaStatusFilter === 'overdue' && row.daysPastDue <= 0) return false;
+      if (soaStatusFilter === 'current' && row.daysPastDue > 0) return false;
+
+      const issueMonth = /^\d{4}-(0[1-9]|1[0-2])/.test(row.invoice.issueDate)
+        ? row.invoice.issueDate.slice(0, 7)
+        : '';
+      if (soaFromMonth && (!issueMonth || issueMonth < soaFromMonth)) return false;
+      if (soaToMonth && (!issueMonth || issueMonth > soaToMonth)) return false;
+      if (soaFromMonth && soaToMonth && soaFromMonth > soaToMonth) return false;
+
+      return !soaSearchTerm || [
+        row.invoice.invoiceNo,
+        row.invoice.jobNo,
+        row.invoice.customerName,
+      ].some((value) => value.toLocaleLowerCase('id').includes(soaSearchTerm));
+    }).sort((left, right) => (
+      getCreatedAtTimestamp(right.invoice.createdAt, right.invoice.issueDate)
+      - getCreatedAtTimestamp(left.invoice.createdAt, left.invoice.issueDate)
+    ));
+    const soaPageCount = Math.max(1, Math.ceil(filteredSoaRows.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentSoaPage = Math.min(soaPage, soaPageCount);
+    const visibleSoaRows = filteredSoaRows.slice(
+      (currentSoaPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentSoaPage * WORKSPACE_LIST_PAGE_SIZE,
+    );
 
     return (
       <div className="space-y-5">
@@ -3848,8 +4935,7 @@ export const WorkflowWorkspace: React.FC = () => {
           {customerNames.length === 0 ? (
             <EmptyState>Belum ada tagihan customer yang tertunggak untuk SOA.</EmptyState>
           ) : (
-            <div className="space-y-4">
-              <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-3">
+            <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-3">
                 <label className="text-xs font-semibold text-slate-700">
                   Pilih Customer (TO)
                   <select
@@ -3857,6 +4943,7 @@ export const WorkflowWorkspace: React.FC = () => {
                     onChange={(e) => {
                       setSoaCustomerFilter(e.target.value);
                       setSoaAttnOverride('');
+                      setSoaPage(1);
                     }}
                     className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold"
                   >
@@ -3879,40 +4966,78 @@ export const WorkflowWorkspace: React.FC = () => {
                   <input
                     type="date"
                     value={soaAsOfDate}
-                    onChange={(e) => setSoaAsOfDate(e.target.value)}
+                      onChange={(e) => {
+                        setSoaAsOfDate(e.target.value);
+                        setSoaPage(1);
+                      }}
                     className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
                   />
                 </label>
-              </div>
-
-              {soaData && (
-                <>
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                    <div className="rounded-xl border border-slate-200 bg-white p-3">
-                      <p className="text-[10px] font-bold uppercase text-slate-500">Current</p>
-                      <p className="mt-1 text-base font-black text-slate-900">{currency(soaData.aging.current)}</p>
-                    </div>
-                    <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3">
-                      <p className="text-[10px] font-bold uppercase text-amber-800">1 - 15 Days Past Due</p>
-                      <p className="mt-1 text-base font-black text-amber-900">{currency(soaData.aging.days1To15)}</p>
-                    </div>
-                    <div className="rounded-xl border border-orange-200 bg-orange-50/60 p-3">
-                      <p className="text-[10px] font-bold uppercase text-orange-800">15 - 30 Days Past Due</p>
-                      <p className="mt-1 text-base font-black text-orange-900">{currency(soaData.aging.days15To30)}</p>
-                    </div>
-                    <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3">
-                      <p className="text-[10px] font-bold uppercase text-rose-700">Over 30 Days Past Due</p>
-                      <p className="mt-1 text-base font-black text-rose-900">{currency(soaData.aging.over30)}</p>
-                    </div>
-                    <div className="rounded-xl border border-red-200 bg-red-50 p-3">
-                      <p className="text-[10px] font-bold uppercase text-red-700">Amount Due</p>
-                      <p className="mt-1 text-base font-black text-red-800">{currency(soaData.aging.amountDue)}</p>
-                    </div>
+            </div>
+          )}
+        </Panel>
+        {customerNames.length > 0 && (
+        <Panel title="Daftar SOA" subtitle="Filter dan pantau daftar invoice tertunggak untuk customer yang dipilih.">
+          {soaData && (
+            <div className="space-y-4">
+                  <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    <label className="text-xs font-semibold text-slate-600">
+                      Status aging
+                      <select
+                        value={soaStatusFilter}
+                        onChange={(event) => {
+                          setSoaStatusFilter(event.target.value as typeof soaStatusFilter);
+                          setSoaPage(1);
+                        }}
+                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                      >
+                        <option value="all">Semua status</option>
+                        <option value="overdue">Jatuh tempo</option>
+                        <option value="current">Belum jatuh tempo</option>
+                      </select>
+                    </label>
+                    <label className="text-xs font-semibold text-slate-600">
+                      Dari bulan terbit
+                      <input
+                        type="month"
+                        value={soaFromMonth}
+                        max={soaToMonth || undefined}
+                        onChange={(event) => {
+                          setSoaFromMonth(event.target.value);
+                          setSoaPage(1);
+                        }}
+                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                      />
+                    </label>
+                    <label className="text-xs font-semibold text-slate-600">
+                      Sampai bulan terbit
+                      <input
+                        type="month"
+                        value={soaToMonth}
+                        min={soaFromMonth || undefined}
+                        onChange={(event) => {
+                          setSoaToMonth(event.target.value);
+                          setSoaPage(1);
+                        }}
+                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                      />
+                    </label>
+                    <label className="text-xs font-semibold text-slate-600">
+                      Cari invoice / job
+                      <input
+                        value={soaSearch}
+                        onChange={(event) => {
+                          setSoaSearch(event.target.value);
+                          setSoaPage(1);
+                        }}
+                        placeholder="Masukkan nomor invoice atau job"
+                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                      />
+                    </label>
                   </div>
-
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs text-slate-600">
-                      Menampilkan <strong>{soaData.rows.length}</strong> invoice tertunggak untuk <strong>{soaData.customerName}</strong>
+                      Menampilkan <strong>{filteredSoaRows.length}</strong> dari <strong>{soaData.rows.length}</strong> invoice tertunggak untuk <strong>{soaData.customerName}</strong>
                     </p>
                     <button
                       type="button"
@@ -3943,9 +5068,9 @@ export const WorkflowWorkspace: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {soaData.rows.map((row, idx) => (
+                        {visibleSoaRows.map((row, idx) => (
                           <tr key={row.invoice.id} className="hover:bg-slate-50/70">
-                            <td className="p-3 text-slate-500">{idx + 1}</td>
+                            <td className="p-3 text-slate-500">{(currentSoaPage - 1) * WORKSPACE_LIST_PAGE_SIZE + idx + 1}</td>
                             <td className="p-3 text-slate-600">{formatDisplayDateId(row.invoice.issueDate)}</td>
                             <td className="p-3">
                               {row.invoice.sentDate ? (
@@ -3980,51 +5105,30 @@ export const WorkflowWorkspace: React.FC = () => {
                       </tbody>
                     </table>
                   </div>
-                </>
-              )}
+                  <PaginationControls
+                    page={currentSoaPage}
+                    pageCount={soaPageCount}
+                    totalItems={filteredSoaRows.length}
+                    pageSize={WORKSPACE_LIST_PAGE_SIZE}
+                    itemLabel="invoice SOA"
+                    onPageChange={setSoaPage}
+                  />
             </div>
           )}
         </Panel>
+        )}
       </div>
     );
   };
-
-  const renderPayments = () => (
-    <Panel title="Pembayaran masuk" subtitle="Pencatatan pembayaran masuk oleh tim Accounting.">
-      {invoices.filter((invoice) => invoice.outstandingBalance > 0).length === 0
-        ? <EmptyState>Tidak ada invoice dengan saldo tertunggak.</EmptyState>
-        : <div className="space-y-3">{invoices.filter((invoice) => invoice.outstandingBalance > 0).map((invoice) => (
-          <form key={invoice.id} onSubmit={(event) => handlePayment(event, invoice.id)} className="flex flex-wrap items-end justify-between gap-3 rounded-xl border p-4">
-            <div>
-              <p className="text-sm font-bold">{invoice.invoiceNo} · {invoice.customerName}</p>
-              <p className="mt-1 text-xs text-slate-500">
-                Sisa {currency(invoice.outstandingBalance)} · Status {invoice.status} · Metode {invoice.paymentMethod || 'Kredit'}
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-400">
-                Dibuat: {formatDisplayDateId(invoice.issueDate)} · Dikirim: {invoice.sentDate ? formatDisplayDateId(invoice.sentDate) : 'Belum dikirim'} · Jatuh Tempo: {formatDisplayDateId(invoice.dueDate)}
-              </p>
-            </div>
-            <label className="text-xs font-semibold">Metode pembayaran
-              <select value={paymentMethodForms[invoice.id] || invoice.paymentMethod || 'Kredit'} onChange={(event) => {
-                const paymentMethod = event.target.value as PaymentMethod;
-                setPaymentMethodForms({ ...paymentMethodForms, [invoice.id]: paymentMethod });
-                if (paymentMethod === 'COD') setPaymentForms({ ...paymentForms, [invoice.id]: invoice.outstandingBalance });
-              }} className="mt-1 block rounded-lg border border-slate-300 px-3 py-2 text-sm">
-                <option value="Kredit">Kredit</option><option value="COD">COD (lunas)</option>
-              </select>
-            </label>
-            <label className="text-xs font-semibold">Nominal diterima (Rp)<input required min="1" max={invoice.outstandingBalance} type="number" value={(paymentMethodForms[invoice.id] || invoice.paymentMethod) === 'COD' ? invoice.outstandingBalance : paymentForms[invoice.id] || ''} onChange={(event) => setPaymentForms({ ...paymentForms, [invoice.id]: Number(event.target.value) })} readOnly={(paymentMethodForms[invoice.id] || invoice.paymentMethod) === 'COD'} className="mt-1 block rounded-lg border border-slate-300 px-3 py-2 text-sm read-only:bg-slate-50" /></label>
-            <button type="submit" className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white">Catat pembayaran</button>
-          </form>
-        ))}</div>}
-    </Panel>
-  );
 
   const renderAccountingInvoices = () => {
     const overdueCount = invoices.filter((invoice) => isInvoiceOverdue(invoice.dueDate, invoice.outstandingBalance)).length;
     const unpaidCount = invoices.filter((invoice) => invoice.outstandingBalance > 0).length;
     const paidCount = invoices.filter((invoice) => invoice.outstandingBalance <= 0).length;
-    const filteredInvoices = filterInvoices(invoices);
+    const filteredInvoices = filterInvoices(invoices).sort((left, right) => (
+      getCreatedAtTimestamp(right.createdAt, right.issueDate)
+      - getCreatedAtTimestamp(left.createdAt, left.issueDate)
+    ));
 
     return (
     <Panel title="Invoice" subtitle="Invoice yang diterbitkan Admin Invoice dan tersinkron dari workflow bersama.">
@@ -4285,25 +5389,25 @@ export const WorkflowWorkspace: React.FC = () => {
             </div>
           </div>
         </form>
-        <section className="rounded-xl border border-slate-200 p-4">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Laporan Kas Kecil (Template Atasan)</h3>
+        <section className="rounded-xl border border-slate-200 p-4 sm:p-5">
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] xl:items-end">
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-slate-900">Laporan Kas Kecil</h3>
               <p className="mt-1 text-xs text-slate-500">Lihat rincian per hari atau rekap bulanan, lalu cetak PDF atau unduh Excel sesuai format laporan.</p>
             </div>
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="text-xs font-semibold text-slate-600">
+            <div className="grid grid-cols-2 gap-2 xl:grid-cols-4">
+              <label className="min-w-0 text-xs font-semibold text-slate-600">
                 Periode
                 <select
                   value={cashReportMode}
                   onChange={(event) => setCashReportMode(event.target.value as 'daily' | 'monthly')}
-                  className="mt-1 block rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
                 >
                   <option value="daily">Harian</option>
                   <option value="monthly">Bulanan</option>
                 </select>
               </label>
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="min-w-0 text-xs font-semibold text-slate-600">
                 {cashReportMode === 'daily' ? 'Pilih tanggal' : 'Pilih bulan'}
                 <input
                   type={cashReportMode === 'daily' ? 'date' : 'month'}
@@ -4312,7 +5416,7 @@ export const WorkflowWorkspace: React.FC = () => {
                     if (cashReportMode === 'daily') setCashReportDate(event.target.value);
                     else setCashReportMonth(event.target.value);
                   }}
-                  className="mt-1 block rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  className="mt-1 block h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm"
                 />
               </label>
               <button
@@ -4321,7 +5425,7 @@ export const WorkflowWorkspace: React.FC = () => {
                   reportEntries.map(({ entry }) => entry),
                   periodLabel,
                 ))}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 px-3 py-2 text-xs font-bold text-white hover:bg-red-800"
+                className="mt-auto inline-flex h-10 w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-700 px-2 text-[11px] font-bold text-white hover:bg-red-800 sm:text-xs"
               >
                 <Printer className="h-3.5 w-3.5" /> Cetak Laporan Atasan
               </button>
@@ -4331,28 +5435,28 @@ export const WorkflowWorkspace: React.FC = () => {
                   reportEntries.map(({ entry }) => entry),
                   periodLabel,
                 ))}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+                className="mt-auto inline-flex h-10 w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 sm:text-xs"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" /> Download Excel (.xls)
               </button>
             </div>
           </div>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg bg-emerald-50 p-3">
+          <div className="mt-4 grid auto-rows-fr gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="flex h-full min-h-[88px] flex-col justify-between rounded-xl border border-emerald-100 bg-emerald-50 p-3.5">
               <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">Total Debit (Masuk)</p>
-              <p className="mt-1 text-lg font-black text-emerald-900">{currency(reportDebitTotal)}</p>
+              <p className="mt-1 text-lg font-black leading-tight text-emerald-900">{currency(reportDebitTotal)}</p>
             </div>
-            <div className="rounded-lg bg-slate-50 p-3">
+            <div className="flex h-full min-h-[88px] flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-3.5">
               <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Total Kredit (Keluar)</p>
-              <p className="mt-1 text-lg font-black text-slate-900">{currency(reportKreditTotal)}</p>
+              <p className="mt-1 text-lg font-black leading-tight text-slate-900">{currency(reportKreditTotal)}</p>
             </div>
-            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3">
+            <div className="flex h-full min-h-[88px] flex-col justify-between rounded-xl border border-amber-300 bg-amber-50 p-3.5">
               <p className="text-[10px] font-bold uppercase tracking-wide text-amber-800">Sisa Saldo</p>
-              <p className="mt-1 text-lg font-black text-amber-900">{currency(reportBalance)}</p>
+              <p className="mt-1 text-lg font-black leading-tight text-amber-900">{currency(reportBalance)}</p>
             </div>
-            <div className="rounded-lg bg-slate-50 p-3">
+            <div className="flex h-full min-h-[88px] flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-3.5">
               <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Jumlah transaksi</p>
-              <p className="mt-1 text-lg font-black text-slate-900">{reportEntries.length}</p>
+              <p className="mt-1 text-lg font-black leading-tight text-slate-900">{reportEntries.length}</p>
             </div>
           </div>
           {reportEntries.length === 0 ? (
@@ -4476,38 +5580,6 @@ export const WorkflowWorkspace: React.FC = () => {
       || normalizeSalesPerson(customersById.get(job.customerId || '')?.salesPic)
       || 'Dita'
     );
-    const attributedQuotationByCustomer = new Map<string, Quotation>();
-    [...quotations]
-      .filter((quotation) => quotation.issuedAt && normalizeSalesPerson(quotation.salesPic))
-      .sort((left, right) => (left.issuedAt || '').localeCompare(right.issuedAt || ''))
-      .forEach((quotation) => {
-        if (!attributedQuotationByCustomer.has(quotation.customerId)) {
-          attributedQuotationByCustomer.set(quotation.customerId, quotation);
-        }
-      });
-    const customerAcquisitions = customers.flatMap((customer) => {
-      const sourceQuotation = attributedQuotationByCustomer.get(customer.id);
-      const salesPerson = normalizeSalesPerson(customer.salesPic) || normalizeSalesPerson(sourceQuotation?.salesPic);
-      const date = parseReportDate(customer.createdAt) || parseReportDate(sourceQuotation?.issuedAt);
-      if (!salesPerson || !date) return [];
-      if (salesPnlPeriod && reportPeriodForDate(date) !== salesPnlPeriod) return [];
-      return [{ customer, salesPerson }];
-    });
-    const salesPerformanceRows = salesTeamMembers
-      .filter((salesPerson) => salesPnlSalesFilter === 'all' || salesPerson === salesPnlSalesFilter)
-      .map((salesPerson) => {
-        const ownedCustomers = customerAcquisitions
-          .filter((item) => item.salesPerson === salesPerson)
-          .filter((item) => salesPnlCustomerFilter === 'all'
-            || (item.customer.id || item.customer.companyName) === salesPnlCustomerFilter)
-          .map((item) => item.customer);
-        const ownedJobs = periodJobs.filter((job) => {
-          const jobCustomer = job.customerId || job.customerName;
-          return salesPersonForJob(job) === salesPerson
-            && (salesPnlCustomerFilter === 'all' || jobCustomer === salesPnlCustomerFilter);
-        });
-        return { salesPerson, customers: ownedCustomers, jobs: ownedJobs };
-      });
     const reportRows = periodJobs.map((job) => {
       const jobBills = vendorBills.filter((bill) => bill.jobNumber === job.jobNo);
       const actualCost = jobBills.length > 0;
@@ -4670,15 +5742,19 @@ export const WorkflowWorkspace: React.FC = () => {
               <button
                 type="button"
                 disabled={filteredRows.length === 0}
-                onClick={() => downloadCsv(
-                  `laporan-margin-pnl-${salesPnlPeriod || 'semua-periode'}.csv`,
+                onClick={() => downloadExcel(
                   ['Job Number', 'Sales PIC', 'Customer', 'Layanan / Rute', 'Revenue (Rp)', 'Cost (Rp)', 'Status Cost', 'Margin (Rp)', 'Margin (%)', 'Status Invoice'],
                   exportRows,
+                  {
+                    title: 'LAPORAN MARGIN & PNL',
+                    sheetName: 'Laporan PNL',
+                    fileName: `laporan-margin-pnl-${salesPnlPeriod || 'semua-periode'}.xlsx`,
+                  },
                 )}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-gradient-to-r from-emerald-50 to-teal-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700 shadow-sm transition-all hover:-translate-y-0.5 hover:border-emerald-300 hover:from-emerald-100 hover:to-teal-100 hover:shadow active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0"
               >
-                <Download className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Export CSV</span>
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Export XLSX</span>
               </button>
               <button
                 type="button"
@@ -4704,44 +5780,6 @@ export const WorkflowWorkspace: React.FC = () => {
               </button>
             </div>
           </div>
-        </Panel>
-
-        <Panel title="Customer & Job per Sales" subtitle={`${reportScopeLabel} · ringkasan baca-saja berdasarkan Sales PIC`}>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
-                  <th className="px-3 py-3 font-bold">Nama Sales</th>
-                  <th className="px-3 py-3 font-bold">Customer didapat</th>
-                  <th className="px-3 py-3 font-bold">Job diterbitkan</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {salesPerformanceRows.map((row) => (
-                  <tr key={row.salesPerson} className="align-top hover:bg-slate-50/70">
-                    <td className="px-3 py-3 font-bold text-slate-900">{row.salesPerson}</td>
-                    <td className="px-3 py-3">
-                      <p className="font-bold text-slate-800">{row.customers.length}</p>
-                      <p className="mt-1 text-[10px] text-slate-500">
-                        {row.customers.length > 0
-                          ? `${row.customers.slice(0, 3).map((customer) => customer.companyName).join(', ')}${row.customers.length > 3 ? ` +${row.customers.length - 3} lainnya` : ''}`
-                          : 'Belum ada customer pada periode ini'}
-                      </p>
-                    </td>
-                    <td className="px-3 py-3">
-                      <p className="font-bold text-slate-800">{row.jobs.length}</p>
-                      <p className="mt-1 text-[10px] text-slate-500">
-                        {row.jobs.length > 0
-                          ? `${row.jobs.slice(0, 3).map((job) => job.jobNo).join(', ')}${row.jobs.length > 3 ? ` +${row.jobs.length - 3} lainnya` : ''}`
-                          : 'Belum ada job pada periode ini'}
-                      </p>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="mt-3 text-[10px] text-slate-500">Customer lama tanpa tanggal/Sales PIC memakai tanggal quotation pertama yang tercatat; data tanpa atribusi tidak dihitung.</p>
         </Panel>
 
         <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Ringkasan margin periode terpilih">
@@ -4970,8 +6008,8 @@ export const WorkflowWorkspace: React.FC = () => {
           <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-400">Alur kerja pengiriman</p>
           <h2 className="mt-1 text-2xl font-black tracking-tight text-slate-900">Riwayat Job Order</h2>
           <p className="mt-1 max-w-3xl text-sm text-slate-500">
-            Riwayat job bersama untuk Sales, Sales Support, Exim, Admin Invoice, dan Accounting.
-            Semua peran melihat status yang sama sesuai alur kerja job.
+            Riwayat job bersama untuk Sales, Sales Support, Exim, Admin Invoice, Accounting, dan BOD.
+            Tampilan Accounting dan BOD bersifat hanya-baca.
           </p>
         </section>
 
@@ -5215,22 +6253,25 @@ export const WorkflowWorkspace: React.FC = () => {
     supportExtraCosts: () => renderSupport('extra-costs'),
     vendors: renderVendors,
     fieldTasks: renderFieldTasks,
-    customsDocuments: renderCustomsDocuments,
     exim: renderExim,
     soa: renderSoa,
     debitNotes: renderAdmin,
-    payments: renderPayments,
     pettyCash: renderPettyCash,
     invoicing: renderAdmin,
     accountingInvoices: renderAccountingInvoices,
     reconciliation: renderReconciliation,
   };
   const pageContent = <RolePageContent role={role} activeTab={activeTab} views={pageViews} />;
-  const quotationConfirmationCustomer = quotationForm.customerId === 'other'
+  const quotationToSend = quotations.find((quotation) => quotation.id === quotationToSendId);
+  const quotationHistoryItem = quotations.find((quotation) => quotation.id === selectedQuotationHistoryId);
+  const quotationConfirmationCustomer = quotationToSend?.customerName || (quotationForm.customerId === 'other'
     ? quotationForm.manualCustomerName
-    : customers.find((customer) => customer.id === quotationForm.customerId)?.companyName || 'customer terpilih';
-  const quotationWillGoToCustomer = quotationForm.customerId === 'other'
-    || quotationForm.customerType === 'incidental';
+    : customers.find((customer) => customer.id === quotationForm.customerId)?.companyName || 'customer terpilih');
+  const quotationConfirmationTitle = quotationConfirmationAction === 'draft'
+    ? 'Konfirmasi Simpan Draft'
+    : quotationConfirmationAction === 'send_to_support'
+      ? 'Konfirmasi Kirim Quotation'
+      : 'Konfirmasi Simpan Perubahan';
 
   return (
     <DashboardLayout
@@ -5270,9 +6311,46 @@ export const WorkflowWorkspace: React.FC = () => {
       {pageContent}
 
       <Modal
+        isOpen={Boolean(quotationHistoryItem)}
+        onClose={() => setSelectedQuotationHistoryId(null)}
+        title={`Riwayat Quotation${quotationHistoryItem ? ` · ${quotationHistoryItem.quotationNo}` : ''}`}
+        maxWidth="2xl"
+        animated
+      >
+        {quotationHistoryItem?.revisionHistory?.length ? (
+          <ul className="space-y-2">
+            {[...getQuotationRevisionHistoryChanges(quotationHistoryItem.revisionHistory, quotationHistoryItem)].reverse().map((entry) => (
+              <li key={`${quotationHistoryItem.id}-revision-${entry.revisionNumber}`} className="rounded-lg border border-slate-200 p-3">
+                <p className="text-sm font-bold text-slate-900">
+                  Revisi {entry.revisionNumber} · {new Date(entry.revisedAt).toLocaleString('id-ID')}
+                </p>
+                {entry.changes.length > 0 ? (
+                  <ul className="mt-2 space-y-2">
+                    {entry.changes.map((change) => (
+                      <li key={`${entry.revisionNumber}-${change.field}`} className="rounded-md bg-slate-50 p-2 text-xs">
+                        <p className="font-semibold text-slate-700">{change.field}</p>
+                        <p className="mt-1 text-slate-600">Sebelum: {change.before}</p>
+                        <p className="text-slate-900">Sesudah: {change.after}</p>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-2 text-xs text-slate-500">Tidak ada perubahan data pada revisi ini.</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-500">
+            Belum ada riwayat revisi untuk quotation ini.
+          </p>
+        )}
+      </Modal>
+
+      <Modal
         isOpen={quotationConfirmationOpen}
         onClose={() => setQuotationConfirmationOpen(false)}
-        title="Konfirmasi Pengiriman Quotation"
+        title={quotationConfirmationTitle}
         maxWidth="md"
         animated
       >
@@ -5282,16 +6360,29 @@ export const WorkflowWorkspace: React.FC = () => {
               <FileText className="h-5 w-5" />
             </div>
             <div>
-              <p className="font-bold text-slate-900">Yakin ingin membuat dan mengirim quotation ini?</p>
+              <p className="font-bold text-slate-900">
+                {quotationConfirmationAction === 'draft'
+                  ? 'Apa Anda yakin untuk menyimpan quotation sebagai Draft?'
+                  : quotationConfirmationAction === 'send_to_support'
+                    ? 'Apa Anda yakin untuk mengirim quotation ke Sales Support?'
+                    : 'Apa Anda yakin untuk menyimpan perubahan quotation?'}
+              </p>
               <p className="mt-1 text-sm leading-relaxed text-slate-600">
-                Quotation untuk <strong className="text-slate-800">{quotationConfirmationCustomer}</strong> akan dikirim untuk diproses.
+                Quotation untuk <strong className="text-slate-800">{quotationConfirmationCustomer}</strong>
+                {quotationConfirmationAction === 'draft'
+                  ? ' akan disimpan sebagai Draft.'
+                  : quotationConfirmationAction === 'send_to_support'
+                    ? ' akan diteruskan ke tim Sales Support.'
+                    : ' akan diperbarui dan dicatat pada riwayat revisi.'}
               </p>
             </div>
           </div>
           <div className="rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm leading-relaxed text-blue-900">
-            {quotationWillGoToCustomer
-              ? 'Quotation insidental akan dikirim ke customer untuk disetujui atau direvisi.'
-              : 'Quotation akan diteruskan ke tim Sales Support untuk diproses menjadi Job Order.'}
+            {quotationConfirmationAction === 'draft'
+              ? 'Quotation Draft dapat diedit kembali sebelum dikirim.'
+              : quotationConfirmationAction === 'send_to_support'
+                ? 'Quotation akan masuk ke daftar Sales Support setelah dikirim.'
+                : 'Versi quotation sebelumnya tetap tersimpan dan dapat dilihat pada riwayat.'}
           </div>
           <div className="flex justify-end gap-2">
             <button
@@ -5307,7 +6398,11 @@ export const WorkflowWorkspace: React.FC = () => {
               className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
             >
               <CheckCircle2 className="h-4 w-4" />
-              Ya, Buat &amp; Kirim
+              {quotationConfirmationAction === 'draft'
+                ? 'Ya, Simpan Draft'
+                : quotationConfirmationAction === 'send_to_support'
+                  ? 'Ya, Kirim ke Sales Support'
+                  : 'Ya, Simpan Perubahan'}
             </button>
           </div>
         </div>
@@ -5869,6 +6964,9 @@ export const WorkflowWorkspace: React.FC = () => {
             if (ok) {
               setManualInvoiceResetKey((key) => key + 1);
               setIsManualInvoiceModalOpen(false);
+              setInvoiceSortField('newest');
+              setInvoiceSortDirection('desc');
+              setAdminInvoicePage(1);
               setSuccessMessage('Invoice berhasil diterbitkan dan siap dicetak.');
             }
           }}
@@ -5906,82 +7004,28 @@ export const WorkflowWorkspace: React.FC = () => {
                 if (invoiceEditorTarget.mode === 'create') {
                   if (runAction(() => createInvoiceForJob(invoiceEditorTarget.job.id, draft))) {
                     setInvoiceEditorTarget(null);
+                    setInvoiceSortField('newest');
+                    setInvoiceSortDirection('desc');
+                    setAdminInvoicePage(1);
                     setSuccessMessage('Invoice berhasil diterbitkan.');
                   }
-                } else if (runAction(() => updateInvoiceDetails(invoiceEditorTarget.invoice.id, draft))) {
-                  setInvoiceEditorTarget(null);
-                  setSuccessMessage('Perubahan invoice berhasil disimpan.');
+                } else {
+                  const currentInvoice = invoices.find((invoice) => invoice.id === invoiceEditorTarget.invoice.id);
+                  if (!currentInvoice) {
+                    setInvoiceEditorTarget(null);
+                    setActionError('Invoice tidak ditemukan.');
+                  } else if (currentInvoice.outstandingBalance <= 0) {
+                    setInvoiceEditorTarget(null);
+                    setActionError('Invoice yang sudah lunas tidak dapat diedit.');
+                  } else if (runAction(() => updateInvoiceDetails(currentInvoice.id, draft))) {
+                    setInvoiceEditorTarget(null);
+                    setSuccessMessage('Perubahan invoice berhasil disimpan.');
+                  }
                 }
               }}
             />
           );
         })()}
-      </Modal>
-
-      <Modal
-        isOpen={Boolean(sendInvoiceTarget)}
-        onClose={() => setSendInvoiceTarget(null)}
-        title={sendInvoiceTarget ? `Kirim Invoice · ${sendInvoiceTarget.invoiceNo}` : 'Kirim Invoice'}
-        maxWidth="md"
-      >
-        {sendInvoiceTarget && (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (runAction(() => sendInvoiceToCustomer(sendInvoiceTarget.id, sendInvoiceDate, sendInvoiceDueDate))) {
-                setSendInvoiceTarget(null);
-                setSuccessMessage(`Tanggal kirim invoice ${sendInvoiceTarget.invoiceNo} berhasil disimpan untuk SOA.`);
-              }
-            }}
-            className="space-y-4 text-xs"
-          >
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-              <p className="font-bold text-slate-900">{sendInvoiceTarget.invoiceNo} · {sendInvoiceTarget.customerName}</p>
-              <p className="mt-1 text-slate-600">Tanggal dibuat: <strong>{formatDisplayDateId(sendInvoiceTarget.issueDate)}</strong></p>
-            </div>
-            <label className="block font-semibold text-slate-700">
-              Tanggal Mengirim Invoice
-              <input
-                required
-                type="date"
-                value={sendInvoiceDate}
-                onChange={(e) => {
-                  const nextSent = e.target.value;
-                  setSendInvoiceDate(nextSent);
-                  const cust = customers.find((c) => c.companyName === sendInvoiceTarget.customerName);
-                  const termDays = extractCreditTermDays(cust?.creditTerms);
-                  setSendInvoiceDueDate(addDaysToIsoDate(nextSent, termDays));
-                }}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </label>
-            <label className="block font-semibold text-slate-700">
-              Tanggal Jatuh Tempo (untuk SOA)
-              <input
-                required
-                type="date"
-                value={sendInvoiceDueDate}
-                onChange={(e) => setSendInvoiceDueDate(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </label>
-            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => setSendInvoiceTarget(null)}
-                className="rounded-lg border border-slate-300 px-4 py-2 font-bold text-slate-700 hover:bg-slate-50"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 font-bold text-white hover:bg-blue-800"
-              >
-                <Send className="h-3.5 w-3.5" /> Simpan Tanggal Kirim
-              </button>
-            </div>
-          </form>
-        )}
       </Modal>
 
       <Modal
@@ -5998,12 +7042,15 @@ export const WorkflowWorkspace: React.FC = () => {
             ['customer_review', 'revision_requested', 'legality_check'].includes(quotation.workflowStage)
           )).length;
           const pendingDocuments = documents.filter((document) => document.status === 'Pending').length;
+          const recordedCustomsDocumentCount = jobs.reduce(
+            (total, job) => total + getJobCustomsDocumentHistory(job).length,
+            0,
+          );
+          const jobsWithCustomsDocuments = jobs.filter((job) => getJobCustomsDocumentHistory(job).length > 0).length;
           const openInvoices = invoices.filter((invoice) => invoice.outstandingBalance > 0);
           const readyInvoiceJobs = jobs.filter((job) => job.workflowStage === 'ready_for_invoice').length;
-          const paidInvoices = invoices.filter((invoice) => invoice.totalPaid > 0).length;
-          const totalPaid = invoices.reduce((sum, invoice) => sum + invoice.totalPaid, 0);
           const unreconciledBills = vendorBills.filter((bill) => !bill.reconciled).length;
-          const supportDecisionJobs = jobs.filter((job) => job.workflowStage === 'needs_extra_cost_decision').length;
+          const supportDecisionJobs = jobs.filter(isAwaitingAdditionalCostDecision).length;
           const supportCostJobs = jobs.filter((job) => job.workflowStage === 'support_extra_cost').length;
           const eximJobs = jobs.filter((job) => job.workflowStage === 'exim_work').length;
           const pendingFieldTasks = fieldTasks.filter((task) => !task.completed).length;
@@ -6040,7 +7087,7 @@ export const WorkflowWorkspace: React.FC = () => {
                 return [
                   { tab: 'job-history', title: 'Riwayat Job Order', value: `${jobs.length} job`, detail: `${eximJobs} sedang ditangani Exim` },
                   { tab: 'field-tasks', title: 'Task Lapangan', value: `${pendingFieldTasks} task aktif`, detail: `${fieldTasks.length - pendingFieldTasks} task selesai` },
-                  { tab: 'customs-documents', title: 'Dokumen Pabean', value: `${documents.length} dokumen`, detail: `${pendingDocuments} menunggu pemeriksaan · ${jobs.filter((job) => Boolean(job.customsDocumentNotes)).length} job bercatatan` },
+                  { tab: 'customs-documents', title: 'Dokumen Pabean', value: `${recordedCustomsDocumentCount} dokumen`, detail: `${jobsWithCustomsDocuments} Job memiliki riwayat dokumen` },
                 ];
               case 'admin_invoice':
                 return [
@@ -6052,9 +7099,15 @@ export const WorkflowWorkspace: React.FC = () => {
               case 'accounting':
                 return [
                   { tab: 'job-history', title: 'Riwayat Job Order', value: `${jobs.length} job`, detail: `${activeJobCount} masih berjalan` },
-                  { tab: 'payments', title: 'Pembayaran Masuk', value: currency(totalPaid), detail: `${paidInvoices} invoice menerima pembayaran` },
+                  { tab: 'business-monitoring', title: 'Business Monitoring', value: `${jobs.length} job`, detail: 'Rekap shipment dan keuangan' },
                   { tab: 'pnl-data', title: 'Data PNL', value: `${pnlReports.length} laporan`, detail: 'Ringkasan PNL tersimpan' },
-                  { tab: 'margin-report', title: 'Laporan Margin', value: currency(pnlMargin), detail: `Estimasi margin dari ${jobs.filter((job) => job.workflowStage !== 'legacy').length} job` },
+                ];
+              case 'bod':
+                return [
+                  { tab: 'job-history', title: 'Riwayat Job Order', value: `${jobs.length} job`, detail: `${activeJobCount} masih berjalan · hanya-baca` },
+                  { tab: 'business-monitoring', title: 'Business Monitoring', value: `${jobs.length} job`, detail: 'Rekap shipment dan profitabilitas' },
+                  { tab: 'business-monitoring', title: 'Total Invoice', value: `${invoices.length} invoice`, detail: 'Data invoice terhubung' },
+                  { tab: 'business-monitoring', title: 'Gross Profit', value: currency(pnlMargin), detail: 'Estimasi dari data operasional' },
                 ];
             }
           })();
@@ -6075,18 +7128,9 @@ export const WorkflowWorkspace: React.FC = () => {
                     type="button"
                     onClick={() => {
                       if (role === 'admin_invoice') {
-                        if (item.title === 'Job siap invoice') {
-                          setSelectedBillingSummary('readyJobs');
-                        } else if (item.title === 'Total invoice') {
-                          setSelectedBillingSummary('totalInvoices');
-                          setInvoiceStatusFilter('all');
-                        } else if (item.title === 'Belum lunas') {
-                          setSelectedBillingSummary('unpaidInvoices');
-                          setInvoiceStatusFilter('unpaid');
-                        } else {
-                          setSelectedBillingSummary(null);
-                        }
-                        if (item.title !== 'Job siap invoice' && item.title !== 'Pengeluaran operasional') {
+                        if (item.title !== 'Pengeluaran operasional') {
+                          setInvoiceStatusFilter(item.title === 'Belum lunas' ? 'unpaid' : 'all');
+                          setAdminInvoicePage(1);
                           setInvoiceFromMonth('');
                           setInvoiceToMonth('');
                           setInvoiceCustomerFilter('all');

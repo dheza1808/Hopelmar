@@ -3,7 +3,8 @@ export type UserRole =
   | 'sales_support' 
   | 'exim' 
   | 'admin_invoice' 
-  | 'accounting';
+  | 'accounting'
+  | 'bod';
 
 export interface UserProfile {
   id: string;
@@ -118,16 +119,37 @@ export interface Job extends AssignedJob {
   margin: number;
   quotationId: string | null;
   workflowStage: JobWorkflowStage;
+  additionalCostReviewCompleted?: boolean;
   assignedExim?: string;
   incoterm: string;
   documentsComplete: boolean;
   customsDocumentNotes?: string;
+  customsDocumentHistory?: JobCustomsDocumentEntry[];
   additionalCost: number;
   additionalCostDescription?: string;
+  additionalCostHistory?: JobAdditionalCostEntry[];
   carrierName?: string;
   pibAjuNo?: string;
   trackingUrl?: string;
   shipmentNote?: string;
+}
+
+export interface JobCustomsDocumentEntry {
+  id: string;
+  documentNumber: string;
+  documentName: string;
+  issuedAt: string;
+  recordedAt: string;
+  recordedBy: string;
+}
+
+export interface JobAdditionalCostEntry {
+  id: string;
+  amount: number;
+  description: string;
+  createdAt: string;
+  actorName: string;
+  actorRole: string;
 }
 
 export interface JobActivityLog {
@@ -141,6 +163,7 @@ export interface JobActivityLog {
 }
 
 export type QuotationWorkflowStage =
+  | 'draft'
   | 'customer_review'
   | 'revision_requested'
   | 'legality_check'
@@ -181,6 +204,38 @@ export interface JobDocument {
   uploadedAt: string;
 }
 
+export interface QuotationRevisionSnapshot {
+  customerId: string;
+  customerName: string;
+  customerType: 'regular' | 'incidental';
+  salesPic?: string;
+  rfqNo?: string;
+  incoterm?: string;
+  origin: string;
+  destination: string;
+  serviceType: string;
+  cargoDescription: string;
+  totalSellingEst: number;
+  totalCostEst: number;
+  validUntil: string;
+  paymentTerms?: string;
+  notes?: string;
+  rateSections?: QuotationRateSections;
+}
+
+export interface QuotationRevisionHistoryEntry {
+  revisionNumber: number;
+  revisedAt: string;
+  snapshot: QuotationRevisionSnapshot;
+  changes?: QuotationRevisionChange[];
+}
+
+export interface QuotationRevisionChange {
+  field: string;
+  before: string;
+  after: string;
+}
+
 export interface Quotation {
   id: string;
   quotationNo: string;
@@ -208,6 +263,7 @@ export interface Quotation {
   customerType: 'regular' | 'incidental';
   workflowStage: QuotationWorkflowStage;
   revisionNumber: number;
+  revisionHistory?: QuotationRevisionHistoryEntry[];
 }
 
 export interface QuotationRateLine {
@@ -298,6 +354,7 @@ export interface Invoice {
   totalPaid: number;
   outstandingBalance: number;
   issueDate: string;
+  createdAt?: string;
   sentDate?: string;
   dueDate: string;
   subtotal: number;

@@ -9,6 +9,7 @@ import {
   InvoiceCategorySection,
   Job,
   JobActivityLog,
+  JobCustomsDocumentEntry,
   JobDocument,
   JobStatus,
   PnlReport,
@@ -18,6 +19,8 @@ import {
   PettyCashLineItem,
   ProcurementRequest,
   Quotation,
+  QuotationRevisionHistoryEntry,
+  QuotationRevisionSnapshot,
   QuotationWorkflowStage,
   JobWorkflowStage,
   Vendor,
@@ -25,12 +28,15 @@ import {
   UserProfile,
   UserRole,
 } from '../types';
+import { getQuotationRevisionChanges } from '../lib/quotationRevisionChanges';
 import {
   addDaysToIsoDate,
   extractCreditTermDays,
   numberToIndonesianWords,
   toIsoDate,
 } from '../lib/invoiceHelpers';
+import { getJobAdditionalCostHistory } from '../lib/jobAdditionalCostHistory';
+import { getJobCustomsDocumentHistory } from '../lib/jobCustomsDocumentHistory';
 import {
   initialCustomerAccounts,
   initialAssignedJobs,
@@ -95,6 +101,8 @@ interface AuthContextType {
   addDocument: (document: Omit<JobDocument, 'id' | 'uploadedAt'>) => void;
   updateDocumentStatus: (documentId: string, status: JobDocument['status']) => void;
   addQuotation: (quotation: Omit<Quotation, 'id' | 'estimatedMargin' | 'workflowStage' | 'revisionNumber' | 'customerType'> & Partial<Pick<Quotation, 'workflowStage' | 'revisionNumber' | 'customerType'>>) => void;
+  updateQuotationDetails: (quotationId: string, updates: Pick<Quotation, 'customerId' | 'customerName' | 'customerType' | 'salesPic' | 'rfqNo' | 'incoterm' | 'origin' | 'destination' | 'serviceType' | 'cargoDescription' | 'totalSellingEst' | 'totalCostEst' | 'validUntil' | 'paymentTerms' | 'notes' | 'rateSections'>, action?: 'keep' | 'draft' | 'send_to_support') => void;
+  sendQuotationToSupport: (quotationId: string) => void;
   updateInvoiceStatus: (invoiceId: string, amountPaid: number, paymentMethod: PaymentMethod) => void;
   recordCustomerApproval: (quotationId: string) => void;
   requestQuotationRevision: (quotationId: string) => void;
@@ -104,9 +112,17 @@ interface AuthContextType {
     quotationId: string,
     assignment?: { jobNumber?: string; eximPic?: string; shipmentNote?: string },
   ) => void;
-  completeEximWork: (jobId: string, incoterm: string, documentsComplete: boolean, customsDocumentNotes?: string) => void;
+  completeEximWork: (
+    jobId: string,
+    customsDocuments: Array<Pick<JobCustomsDocumentEntry, 'documentNumber' | 'documentName' | 'issuedAt'>>,
+  ) => void;
+  addCustomsDocumentsToJob: (
+    jobId: string,
+    customsDocuments: Array<Pick<JobCustomsDocumentEntry, 'documentNumber' | 'documentName' | 'issuedAt'>>,
+  ) => void;
   decideAdditionalCost: (jobId: string, hasAdditionalCost: boolean) => void;
-  saveAdditionalCost: (jobId: string, amount: number, description?: string) => void;
+  cancelAdditionalCostEntry: (jobId: string) => void;
+  saveAdditionalCost: (jobId: string, entries: Array<{ amount: number; description: string }>) => void;
   createInvoiceForJob: (jobId: string, draft?: InvoiceDraftInput) => void;
   createManualInvoice: (draft: InvoiceDraftInput) => void;
   updateInvoiceDetails: (invoiceId: string, draft: InvoiceDraftInput) => void;
@@ -185,6 +201,10 @@ const normalizeUserRole = (value: unknown): UserRole | null => {
       return 'admin_invoice';
     case 'accounting':
       return 'accounting';
+    case 'bod':
+    case 'board_of_directors':
+    case 'board of directors':
+      return 'bod';
     case 'manager':
       return 'sales_marketing';
     default:
@@ -220,6 +240,7 @@ const toJob = (job: AssignedJob): Job => {
     margin: 0,
     quotationId: null,
     workflowStage: 'legacy',
+    additionalCostReviewCompleted: false,
     incoterm: '',
     documentsComplete: false,
     additionalCost: 0,
@@ -248,6 +269,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const resolvedUserId = useRef<string | null>(null);
   const workflowReady = useRef(false);
   const workflowSnapshot = useRef(new Map<string, string>());
+  const additionalCostDecisionLocks = useRef(new Set<string>());
   const localWorkflowState = useRef({
     customers,
     quotations,
@@ -316,6 +338,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           exim: 'Exim',
           admin_invoice: 'Admin Invoice + Pengadaan',
           accounting: 'Accounting',
+          bod: 'BOD',
         };
 
         const fullName = data.full_name || session.user.email?.split('@')[0] || 'User';
@@ -396,7 +419,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (type === 'procurement_request' || type === 'petty_cash' || type === 'debit_note') {
         return userRole === 'admin_invoice';
       }
-      return type === 'job';
+      return type === 'job' && userRole !== 'bod';
     };
 
     const syncWorkflow = async () => {
@@ -855,6 +878,88 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setQuotations((prev) => [newQuotation, ...prev]);
   };
 
+  const createQuotationRevisionSnapshot = (quotation: Quotation): QuotationRevisionSnapshot => ({
+    customerId: quotation.customerId,
+    customerName: quotation.customerName,
+    customerType: quotation.customerType,
+    salesPic: quotation.salesPic,
+    rfqNo: quotation.rfqNo,
+    incoterm: quotation.incoterm,
+    origin: quotation.origin,
+    destination: quotation.destination,
+    serviceType: quotation.serviceType,
+    cargoDescription: quotation.cargoDescription,
+    totalSellingEst: quotation.totalSellingEst,
+    totalCostEst: quotation.totalCostEst,
+    validUntil: quotation.validUntil,
+    paymentTerms: quotation.paymentTerms,
+    notes: quotation.notes,
+    rateSections: quotation.rateSections,
+  });
+
+  const createQuotationRevisionHistoryEntry = (
+    quotation: Quotation,
+    updatedQuotation: Quotation,
+    revisionNumber: number,
+  ): QuotationRevisionHistoryEntry => {
+    const snapshot = createQuotationRevisionSnapshot(quotation);
+    return {
+      revisionNumber,
+      revisedAt: new Date().toISOString(),
+      snapshot,
+      changes: getQuotationRevisionChanges(snapshot, createQuotationRevisionSnapshot(updatedQuotation)),
+    };
+  };
+
+  const updateQuotationDetails: AuthContextType['updateQuotationDetails'] = (quotationId, updates, action = 'keep') => {
+    const quotation = quotations.find((item) => item.id === quotationId);
+    if (!quotation) throw new Error('Quotation tidak ditemukan.');
+    if (quotation.workflowStage === 'job_created') {
+      throw new Error('Quotation yang Job Order-nya sudah terbit tidak dapat diedit.');
+    }
+
+    const nextRevisionNumber = quotation.revisionNumber + 1;
+    const historyEntry = createQuotationRevisionHistoryEntry(
+      quotation,
+      { ...quotation, ...updates },
+      nextRevisionNumber,
+    );
+    setQuotations((prev) => prev.map((item) => item.id === quotationId
+      ? {
+          ...item,
+          ...updates,
+          estimatedMargin: updates.totalSellingEst - updates.totalCostEst,
+          subtotal: updates.totalSellingEst,
+          taxAmount: 0,
+          lineItems: [{
+            description: `${updates.serviceType}${updates.cargoDescription ? ` · ${updates.cargoDescription}` : ''}`,
+            quantity: 1,
+            unitPrice: updates.totalSellingEst,
+            taxRate: 0,
+          }],
+          revisionNumber: nextRevisionNumber,
+          revisionHistory: [...(item.revisionHistory || []), historyEntry],
+          workflowStage: action === 'draft'
+            ? 'draft'
+            : action === 'send_to_support' ? 'ready_for_support' : item.workflowStage,
+          status: action === 'draft'
+            ? 'draft'
+            : action === 'send_to_support' ? 'Approved' : item.status,
+        }
+      : item));
+  };
+
+  const sendQuotationToSupport: AuthContextType['sendQuotationToSupport'] = (quotationId) => {
+    const quotation = quotations.find((item) => item.id === quotationId);
+    if (!quotation) throw new Error('Quotation tidak ditemukan.');
+    if (quotation.workflowStage !== 'draft') {
+      throw new Error('Hanya quotation berstatus Draft yang dapat dikirim ke Sales Support.');
+    }
+    setQuotations((prev) => prev.map((item) => item.id === quotationId
+      ? { ...item, workflowStage: 'ready_for_support', status: 'Approved' }
+      : item));
+  };
+
   const updateQuotationStage = (quotationId: string, workflowStage: QuotationWorkflowStage, status: Quotation['status']) => {
     if (!quotations.some((quotation) => quotation.id === quotationId)) {
       throw new Error('Quotation tidak ditemukan.');
@@ -895,6 +1000,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!quotation || quotation.workflowStage !== 'revision_requested') {
       throw new Error('Quotation tidak berada dalam tahap revisi.');
     }
+    const nextRevisionNumber = quotation.revisionNumber + 1;
+    const historyEntry = createQuotationRevisionHistoryEntry(
+      quotation,
+      { ...quotation, ...revision },
+      nextRevisionNumber,
+    );
     setQuotations((prev) => prev.map((item) => item.id === quotationId
       ? {
           ...item,
@@ -908,7 +1019,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             unitPrice: revision.totalSellingEst,
             taxRate: 0,
           }],
-          revisionNumber: item.revisionNumber + 1,
+          revisionNumber: nextRevisionNumber,
+          revisionHistory: [...(item.revisionHistory || []), historyEntry],
           workflowStage: 'customer_review',
           status: 'sent',
         }
@@ -943,6 +1055,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const quotation = quotations.find((item) => item.id === quotationId);
     if (!quotation || quotation.workflowStage !== 'ready_for_support') {
       throw new Error('Quotation belum siap diterima Sales Support.');
+    }
+    if (!quotation.incoterm?.trim()) {
+      throw new Error('Incoterm wajib diisi di quotation sebelum menerbitkan Job Order.');
     }
     const customer = customers.find((item) => item.id === quotation.customerId);
     if (quotation.customerType === 'incidental' && !customer?.npwpVerified) {
@@ -993,67 +1108,182 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     logActivity(job.id, jobNumber, 'Menerbitkan Job Order dari quotation');
   };
 
-  const completeEximWork = (jobId: string, incoterm: string, documentsComplete: boolean, customsDocumentNotes?: string) => {
-    const job = jobs.find((item) => item.id === jobId);
-    if (!job || job.workflowStage !== 'exim_work') {
-      throw new Error('Job tidak tersedia untuk diselesaikan oleh Exim.');
-    }
-    if (!incoterm.trim()) throw new Error('Incoterm wajib diisi sebelum job diselesaikan.');
-    if (!documentsComplete) throw new Error('Dokumen pengiriman harus lengkap sebelum job diselesaikan.');
-    if (customsDocumentNotes !== undefined && !customsDocumentNotes.trim()) {
-      throw new Error('Daftar dokumen pabean wajib diisi.');
+  const createCustomsDocumentEntries = (
+    customsDocuments: Array<Pick<JobCustomsDocumentEntry, 'documentNumber' | 'documentName' | 'issuedAt'>>,
+  ): JobCustomsDocumentEntry[] => {
+    if (!customsDocuments.length) throw new Error('Masukkan setidaknya satu dokumen pabean.');
+
+    const cleanDocuments = customsDocuments.map((document) => ({
+      documentNumber: document.documentNumber.trim(),
+      documentName: document.documentName.trim(),
+      issuedAt: document.issuedAt.trim(),
+    }));
+    if (cleanDocuments.some((document) => (
+      !document.documentNumber
+      || !document.documentName
+      || !document.issuedAt
+      || Number.isNaN(new Date(document.issuedAt).getTime())
+    ))) {
+      throw new Error('Nomor, nama, dan tanggal terbit wajib diisi untuk setiap dokumen.');
     }
 
+    const recordedAt = new Date().toISOString();
+    return cleanDocuments.map((document) => ({
+      ...document,
+      id: `customs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      recordedAt,
+      recordedBy: user?.fullName || user?.email || 'Staff',
+    }));
+  };
+
+  const completeEximWork = (
+    jobId: string,
+    customsDocuments: Array<Pick<JobCustomsDocumentEntry, 'documentNumber' | 'documentName' | 'issuedAt'>>,
+  ) => {
+    const job = jobs.find((item) => item.id === jobId);
+    if (!job || job.workflowStage !== 'exim_work' || job.additionalCostReviewCompleted) {
+      throw new Error('Job tidak tersedia untuk diselesaikan oleh Exim.');
+    }
+
+    const historyEntries = createCustomsDocumentEntries(customsDocuments);
+    const customsDocumentHistory = [
+      ...getJobCustomsDocumentHistory(job),
+      ...historyEntries,
+    ];
     setJobs((prev) => prev.map((item) => item.id === jobId
       ? {
           ...item,
-          incoterm: incoterm.trim(),
-          documentsComplete,
-          ...(customsDocumentNotes !== undefined
-            ? { customsDocumentNotes: customsDocumentNotes.trim() }
-            : {}),
+          documentsComplete: true,
+          customsDocumentHistory,
           workflowStage: 'needs_extra_cost_decision',
           currentStatus: 'Completed',
           status: 'delivered',
         }
       : item));
-    logActivity(jobId, job.jobNo, `Menyelesaikan pekerjaan Exim (Job Done · Incoterm ${incoterm.trim()})`);
+    logActivity(
+      jobId,
+      job.jobNo,
+      `Menyelesaikan pekerjaan Exim (Job Done · Incoterm ${job.incoterm || '-'} · ${historyEntries.length} dokumen pabean)`,
+    );
   };
 
-  const decideAdditionalCost = (jobId: string, hasAdditionalCost: boolean) => {
-    const currentStage: JobWorkflowStage = hasAdditionalCost ? 'support_extra_cost' : 'ready_for_invoice';
+  const addCustomsDocumentsToJob = (
+    jobId: string,
+    customsDocuments: Array<Pick<JobCustomsDocumentEntry, 'documentNumber' | 'documentName' | 'issuedAt'>>,
+  ) => {
     const job = jobs.find((item) => item.id === jobId);
-    if (!job || job.workflowStage !== 'needs_extra_cost_decision') {
-      throw new Error('Job belum menunggu keputusan biaya tambahan.');
+    if (!job || job.workflowStage !== 'needs_extra_cost_decision' || job.additionalCostReviewCompleted) {
+      throw new Error('Dokumen tambahan hanya dapat dicatat saat Job menunggu pemeriksaan biaya.');
     }
-    setJobs((prev) => prev.map((item) => item.id === jobId
-      ? { ...item, workflowStage: currentStage }
-      : item));
-    logActivity(jobId, job.jobNo, hasAdditionalCost ? 'Menandai ada biaya tambahan' : 'Konfirmasi tidak ada biaya tambahan');
-  };
 
-  const saveAdditionalCost = (jobId: string, amount: number, description?: string) => {
-    const job = jobs.find((item) => item.id === jobId);
-    if (!job || job.workflowStage !== 'support_extra_cost') {
-      throw new Error('Job tidak menunggu input biaya tambahan.');
-    }
-    if (!Number.isFinite(amount) || amount <= 0) {
-      throw new Error('Biaya tambahan harus lebih besar dari nol.');
-    }
-    const cleanDescription = description?.trim() || '';
+    const historyEntries = createCustomsDocumentEntries(customsDocuments);
     setJobs((prev) => prev.map((item) => item.id === jobId
       ? {
           ...item,
-          additionalCost: amount,
-          additionalCostDescription: cleanDescription,
-          workflowStage: 'ready_for_invoice',
+          customsDocumentHistory: [
+            ...getJobCustomsDocumentHistory(item),
+            ...historyEntries,
+          ],
         }
       : item));
     logActivity(
       jobId,
       job.jobNo,
-      `Menyimpan biaya tambahan Rp ${amount.toLocaleString('id-ID')}${cleanDescription ? ` (${cleanDescription})` : ''}`,
+      `Menambahkan ${historyEntries.length} dokumen pabean setelah Job Done`,
     );
+  };
+
+  const decideAdditionalCost = (jobId: string, hasAdditionalCost: boolean) => {
+    const currentStage: JobWorkflowStage = hasAdditionalCost ? 'support_extra_cost' : 'ready_for_invoice';
+    const job = jobs.find((item) => item.id === jobId);
+    if (!job || job.workflowStage !== 'needs_extra_cost_decision' || job.additionalCostReviewCompleted) {
+      throw new Error('Keputusan biaya tambahan untuk Job ini sudah dilakukan atau tidak sedang menunggu pemeriksaan.');
+    }
+    if (additionalCostDecisionLocks.current.has(jobId)) {
+      throw new Error('Keputusan biaya tambahan untuk Job ini sedang diproses.');
+    }
+    additionalCostDecisionLocks.current.add(jobId);
+    setJobs((prev) => prev.map((item) => item.id === jobId
+      ? { ...item, workflowStage: currentStage, additionalCostReviewCompleted: !hasAdditionalCost }
+      : item));
+    logActivity(jobId, job.jobNo, hasAdditionalCost ? 'Menandai ada biaya tambahan' : 'Konfirmasi tidak ada biaya tambahan');
+  };
+
+  const cancelAdditionalCostEntry = (jobId: string) => {
+    const job = jobs.find((item) => item.id === jobId);
+    if (
+      !job
+      || job.workflowStage !== 'support_extra_cost'
+      || getJobAdditionalCostHistory(job, activityLogs).length > 0
+    ) {
+      throw new Error('Input biaya tambahan tidak dapat dibatalkan pada tahap ini.');
+    }
+
+    setJobs((prev) => prev.map((item) => item.id === jobId
+      ? { ...item, workflowStage: 'needs_extra_cost_decision', additionalCostReviewCompleted: false }
+      : item));
+    additionalCostDecisionLocks.current.delete(jobId);
+    logActivity(jobId, job.jobNo, 'Membatalkan input biaya tambahan sebelum disimpan');
+  };
+
+  const saveAdditionalCost = (
+    jobId: string,
+    entries: Array<{ amount: number; description: string }>,
+  ) => {
+    const job = jobs.find((item) => item.id === jobId);
+    if (!job || job.workflowStage !== 'support_extra_cost') {
+      throw new Error('Job tidak menunggu input biaya tambahan.');
+    }
+    if (!entries.length) {
+      throw new Error('Masukkan setidaknya satu biaya tambahan.');
+    }
+    const newEntries = entries.map((entry) => ({
+      amount: Number(entry.amount),
+      description: entry.description.trim(),
+    }));
+    if (newEntries.some((entry) => !Number.isFinite(entry.amount) || entry.amount <= 0)) {
+      throw new Error('Setiap biaya tambahan harus lebih besar dari nol.');
+    }
+    if (newEntries.some((entry) => !entry.description)) {
+      throw new Error('Deskripsi wajib diisi untuk setiap biaya tambahan.');
+    }
+
+    const createdAt = new Date().toISOString();
+    const historyEntries = newEntries.map((entry) => ({
+      ...entry,
+      id: `cost-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt,
+      actorName: user?.fullName || user?.email || 'Staff',
+      actorRole: user?.role || 'staff',
+    }));
+    const additionalCostHistory = [
+      ...getJobAdditionalCostHistory(job, activityLogs),
+      ...historyEntries,
+    ];
+    const totalAdditionalCost = Math.max(
+      job.additionalCost,
+      additionalCostHistory.reduce((total, entry) => total + entry.amount, 0),
+    );
+    setJobs((prev) => prev.map((item) => item.id === jobId
+      ? {
+          ...item,
+          additionalCost: totalAdditionalCost,
+          additionalCostDescription: additionalCostHistory
+            .map((entry) => entry.description)
+            .filter(Boolean)
+            .join('; '),
+          additionalCostHistory,
+          workflowStage: 'ready_for_invoice',
+          additionalCostReviewCompleted: true,
+        }
+      : item));
+    historyEntries.forEach((entry) => {
+        logActivity(
+          jobId,
+          job.jobNo,
+          `Menyimpan biaya tambahan Rp ${entry.amount.toLocaleString('id-ID')} (${entry.description})`,
+        );
+    });
   };
 
   const createInvoiceForJob = (jobId: string, draft?: InvoiceDraftInput) => {
@@ -1123,6 +1353,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       totalPaid: 0,
       outstandingBalance: totalSelling,
       issueDate,
+      createdAt: new Date().toISOString(),
       dueDate,
       subtotal,
       taxAmount,
@@ -1184,6 +1415,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       totalPaid: 0,
       outstandingBalance: totalSelling,
       issueDate,
+      createdAt: new Date().toISOString(),
       dueDate,
       subtotal,
       taxAmount,
@@ -1353,7 +1585,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     setFieldTasks((prev) => [{
       ...data,
-      id: `task-${Date.now()}`,
+      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       createdAt: data.createdAt || todayIso,
       completed: false,
     }, ...prev]);
@@ -1463,7 +1695,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       items: details?.items,
       amount,
       reason: reason.trim(),
-      createdAt: toIsoDate(),
+      createdAt: new Date().toISOString(),
     }, ...prev]);
     setInvoices((prev) => prev.map((item) => item.id === invoice.id
       ? {
@@ -1533,6 +1765,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         addDocument,
         updateDocumentStatus,
         addQuotation,
+        updateQuotationDetails,
+        sendQuotationToSupport,
         updateInvoiceStatus,
         recordCustomerApproval,
         requestQuotationRevision,
@@ -1540,7 +1774,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateCustomerLegalStatus,
         createJobFromQuotation,
         completeEximWork,
+        addCustomsDocumentsToJob,
         decideAdditionalCost,
+        cancelAdditionalCostEntry,
         saveAdditionalCost,
         createInvoiceForJob,
         createManualInvoice,

@@ -11,11 +11,9 @@ export interface RolePageViews {
   supportExtraCosts: () => ReactNode;
   vendors: () => ReactNode;
   fieldTasks: () => ReactNode;
-  customsDocuments: () => ReactNode;
   exim: () => ReactNode;
   soa: () => ReactNode;
   debitNotes: () => ReactNode;
-  payments: () => ReactNode;
   pettyCash: () => ReactNode;
   invoicing: () => ReactNode;
   accountingInvoices: () => ReactNode;

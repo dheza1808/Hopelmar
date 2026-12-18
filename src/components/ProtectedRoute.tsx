@@ -13,6 +13,7 @@ export const defaultRoutes: Record<UserRole, string> = {
   exim: '/exim',
   admin_invoice: '/admin-invoice',
   accounting: '/accounting',
+  bod: '/bod',
 };
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ allowedRoles }) => {

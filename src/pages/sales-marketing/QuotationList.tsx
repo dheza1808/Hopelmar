@@ -1,66 +1,181 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { Quotation, QuotationStatus } from '../../types';
 import { StatusBadge } from '../../components/shared/StatusBadge';
 import { Modal } from '../../components/shared/Modal';
-import { 
-  FileText, 
-  Search, 
-  Plus, 
-  CheckCircle, 
-  Calendar, 
-  DollarSign, 
-  Building 
-} from 'lucide-react';
+import { FileText, Pencil, Plus, Search } from 'lucide-react';
+import { getQuotationRevisionHistoryChanges } from '../../lib/quotationRevisionChanges';
+
+const createQuotationFormData = (customerId: string): {
+  customerId: string;
+  origin: string;
+  destination: string;
+  serviceType: string;
+  cargoDescription: string;
+  totalSellingEst: number;
+  totalCostEst: number;
+  status: QuotationStatus;
+  validUntil: string;
+} => ({
+  customerId,
+  origin: 'Tanjung Priok, Jakarta',
+  destination: 'Port of Rotterdam',
+  serviceType: 'Sea Freight FCL (2x40HC)',
+  cargoDescription: 'General Manufactured Goods',
+  totalSellingEst: 65000000,
+  totalCostEst: 52000000,
+  status: 'sent',
+  validUntil: '2026-11-15',
+});
 
 export const QuotationList: React.FC = () => {
-  const { quotations, customers, addQuotation } = useAuth();
+  const { quotations, customers, addQuotation, updateQuotationDetails, sendQuotationToSupport } = useAuth();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedQuotation, setSelectedQuotation] = useState<Quotation | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isConfirmationOpen, setIsConfirmationOpen] = useState(false);
+  const [editingQuotationId, setEditingQuotationId] = useState<string | null>(null);
+  const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
+  const [confirmationAction, setConfirmationAction] = useState<'keep' | 'draft' | 'send_to_support'>('send_to_support');
+  const [quotationToSendId, setQuotationToSendId] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState('');
+  const formRef = useRef<HTMLFormElement>(null);
 
-  // New Quotation Form
-  const [formData, setFormData] = useState({
-    customerId: customers[0]?.id || '',
-    origin: 'Tanjung Priok, Jakarta',
-    destination: 'Port of Rotterdam',
-    serviceType: 'Sea Freight FCL (2x40HC)',
-    cargoDescription: 'General Manufactured Goods',
-    totalSellingEst: 65000000,
-    totalCostEst: 52000000,
-    status: 'sent' as QuotationStatus,
-    validUntil: '2026-11-15',
-  });
+  const [formData, setFormData] = useState(() => createQuotationFormData(customers[0]?.id || ''));
 
   const filtered = quotations.filter(q => 
     q.quotationNo.toLowerCase().includes(searchTerm.toLowerCase()) ||
     q.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
     q.cargoDescription.toLowerCase().includes(searchTerm.toLowerCase())
   );
+  const selectedHistoryQuotation = quotations.find((quotation) => quotation.id === selectedHistoryId);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveError('');
+    setQuotationToSendId(null);
+    const editingQuotation = quotations.find((quotation) => quotation.id === editingQuotationId);
+    if (!editingQuotation || editingQuotation.workflowStage === 'draft') {
+      requestDraftSave();
+      return;
+    }
+    setConfirmationAction(
+      'keep',
+    );
+    setIsConfirmationOpen(true);
+  };
+
+  const requestDraftSave = () => {
+    if (!formRef.current?.reportValidity()) return;
+    setSaveError('');
+    setQuotationToSendId(null);
+    setConfirmationAction('draft');
+    setIsConfirmationOpen(true);
+  };
+
+  const confirmSaveQuotation = () => {
+    if (quotationToSendId) {
+      try {
+        sendQuotationToSupport(quotationToSendId);
+        setSaveError('');
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : 'Quotation gagal dikirim ke Sales Support.');
+        setIsConfirmationOpen(false);
+        setQuotationToSendId(null);
+        return;
+      }
+      setIsConfirmationOpen(false);
+      setQuotationToSendId(null);
+      return;
+    }
+
     const cust = customers.find(c => c.id === formData.customerId);
-    if (!cust) return;
+    if (!cust) {
+      setSaveError('Pilih customer sebelum menyimpan quotation.');
+      setIsConfirmationOpen(false);
+      return;
+    }
 
-    const seq = quotations.length + 1;
-    const quoNo = `QUO-HPL-2026-${String(seq).padStart(3, '0')}`;
+    try {
+      if (editingQuotationId) {
+        const currentQuotation = quotations.find((quotation) => quotation.id === editingQuotationId);
+        if (!currentQuotation) throw new Error('Quotation tidak ditemukan.');
 
-    addQuotation({
-      quotationNo: quoNo,
-      customerId: cust.id,
-      customerName: cust.companyName,
-      origin: formData.origin,
-      destination: formData.destination,
-      serviceType: formData.serviceType,
-      cargoDescription: formData.cargoDescription,
-      totalSellingEst: Number(formData.totalSellingEst),
-      totalCostEst: Number(formData.totalCostEst),
-      status: formData.status,
-      validUntil: formData.validUntil,
-    });
+        updateQuotationDetails(editingQuotationId, {
+          customerId: cust.id,
+          customerName: cust.companyName,
+          customerType: currentQuotation.customerType,
+          salesPic: currentQuotation.salesPic,
+          rfqNo: currentQuotation.rfqNo,
+          incoterm: currentQuotation.incoterm,
+          origin: formData.origin,
+          destination: formData.destination,
+          serviceType: formData.serviceType,
+          cargoDescription: formData.cargoDescription,
+          totalSellingEst: Number(formData.totalSellingEst),
+          totalCostEst: Number(formData.totalCostEst),
+          validUntil: formData.validUntil,
+          paymentTerms: currentQuotation.paymentTerms,
+          notes: currentQuotation.notes,
+          rateSections: currentQuotation.rateSections,
+        }, confirmationAction);
+        setSelectedHistoryId(editingQuotationId);
+      } else {
+        const seq = quotations.length + 1;
+        const quoNo = `QUO-HPL-${new Date().getFullYear()}-${String(seq).padStart(3, '0')}`;
 
+        addQuotation({
+          quotationNo: quoNo,
+          customerId: cust.id,
+          customerName: cust.companyName,
+          origin: formData.origin,
+          destination: formData.destination,
+          serviceType: formData.serviceType,
+          cargoDescription: formData.cargoDescription,
+          totalSellingEst: Number(formData.totalSellingEst),
+          totalCostEst: Number(formData.totalCostEst),
+          status: confirmationAction === 'draft' ? 'draft' : 'Approved',
+          validUntil: formData.validUntil,
+          workflowStage: confirmationAction === 'draft' ? 'draft' : 'ready_for_support',
+        });
+      }
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Quotation gagal disimpan.');
+      setIsConfirmationOpen(false);
+      return;
+    }
+
+    setIsConfirmationOpen(false);
     setIsAddModalOpen(false);
+    setEditingQuotationId(null);
+    setSaveError('');
+    setFormData(createQuotationFormData(customers[0]?.id || ''));
+  };
+
+  const startEditQuotation = (quotation: Quotation) => {
+    if (quotation.workflowStage === 'job_created') return;
+    setSaveError('');
+    setEditingQuotationId(quotation.id);
+    setFormData({
+      customerId: quotation.customerId,
+      origin: quotation.origin,
+      destination: quotation.destination,
+      serviceType: quotation.serviceType,
+      cargoDescription: quotation.cargoDescription,
+      totalSellingEst: quotation.totalSellingEst,
+      totalCostEst: quotation.totalCostEst,
+      status: quotation.status,
+      validUntil: quotation.validUntil,
+    });
+    setSelectedQuotation(null);
+    setIsAddModalOpen(true);
+  };
+
+  const requestSendQuotation = (quotationId: string) => {
+    setQuotationToSendId(quotationId);
+    setSaveError('');
+    setConfirmationAction('send_to_support');
+    setIsConfirmationOpen(true);
   };
 
   return (
@@ -80,13 +195,20 @@ export const QuotationList: React.FC = () => {
         </div>
 
         <button
-          onClick={() => setIsAddModalOpen(true)}
+          onClick={() => {
+            setEditingQuotationId(null);
+            setSaveError('');
+            setFormData(createQuotationFormData(customers[0]?.id || ''));
+            setIsAddModalOpen(true);
+          }}
           className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-bold text-white shadow-md shadow-blue-600/20 flex items-center gap-2 transition cursor-pointer self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
           <span>Buat Quotation Baru</span>
         </button>
       </div>
+
+      {saveError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{saveError}</p>}
 
       {/* Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3">
@@ -112,7 +234,6 @@ export const QuotationList: React.FC = () => {
                 <th className="py-3 px-4">Customer</th>
                 <th className="py-3 px-4">Layanan & Muatan</th>
                 <th className="py-3 px-4">Penawaran (Selling)</th>
-                <th className="py-3 px-4">Est. Margin</th>
                 <th className="py-3 px-4">Masa Berlaku</th>
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Aksi</th>
@@ -120,43 +241,106 @@ export const QuotationList: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filtered.map((q) => (
-                <tr key={q.id} className="hover:bg-slate-50/60 transition-colors">
-                  <td className="py-3.5 px-4 font-mono font-bold text-blue-600">
-                    {q.quotationNo}
-                  </td>
-                  <td className="py-3.5 px-4 font-semibold text-slate-900">
-                    {q.customerName}
-                  </td>
-                  <td className="py-3.5 px-4">
-                    <div className="text-slate-800 font-medium">{q.serviceType}</div>
-                    <div className="text-[11px] text-slate-500 truncate max-w-xs">{q.cargoDescription}</div>
-                  </td>
-                  <td className="py-3.5 px-4 font-bold text-slate-900">
-                    Rp {q.totalSellingEst.toLocaleString('id-ID')}
-                  </td>
-                  <td className="py-3.5 px-4 font-semibold text-emerald-600">
-                    +Rp {q.estimatedMargin.toLocaleString('id-ID')}
-                  </td>
-                  <td className="py-3.5 px-4 font-mono text-slate-500">
-                    {q.validUntil}
-                  </td>
-                  <td className="py-3.5 px-4">
-                    <StatusBadge status={q.status} />
-                  </td>
-                  <td className="py-3.5 px-4 text-right">
-                    <button
-                      onClick={() => setSelectedQuotation(q)}
-                      className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs transition"
-                    >
-                      Detail (WF-09)
-                    </button>
-                  </td>
-                </tr>
+                <React.Fragment key={q.id}>
+                  <tr className="hover:bg-slate-50/60 transition-colors">
+                    <td className="py-3.5 px-4 font-mono font-bold text-blue-600">{q.quotationNo}</td>
+                    <td className="py-3.5 px-4 font-semibold text-slate-900">
+                      <span className="inline-flex flex-wrap items-center gap-2">
+                        {q.customerName}
+                        {q.workflowStage === 'draft' && (
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">Draft</span>
+                        )}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div className="text-slate-800 font-medium">{q.serviceType}</div>
+                      <div className="text-[11px] text-slate-500 truncate max-w-xs">{q.cargoDescription}</div>
+                    </td>
+                    <td className="py-3.5 px-4 font-bold text-slate-900">
+                      Rp {q.totalSellingEst.toLocaleString('id-ID')}
+                    </td>
+                    <td className="py-3.5 px-4 font-mono text-slate-500">{q.validUntil}</td>
+                    <td className="py-3.5 px-4"><StatusBadge status={q.status} /></td>
+                    <td className="py-3.5 px-4 text-right">
+                      <div className="flex flex-wrap justify-end gap-1.5">
+                        <button
+                          onClick={() => setSelectedQuotation(q)}
+                          className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs transition"
+                        >
+                          Detail
+                        </button>
+                        {q.workflowStage !== 'job_created' && (
+                          <button
+                            type="button"
+                            onClick={() => startEditQuotation(q)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800 hover:bg-amber-100"
+                          >
+                            <Pencil className="h-3 w-3" /> Edit
+                          </button>
+                        )}
+                        {q.workflowStage === 'draft' && (
+                          <button
+                            type="button"
+                            onClick={() => requestSendQuotation(q.id)}
+                            className="rounded-lg bg-blue-700 px-2.5 py-1 text-xs font-bold text-white hover:bg-blue-800"
+                          >
+                            Kirim ke Sales Support
+                          </button>
+                        )}
+                        {(q.revisionHistory?.length || 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedHistoryId(q.id)}
+                            className="rounded-lg bg-violet-50 px-2.5 py-1 text-xs font-bold text-violet-700 hover:bg-violet-100"
+                          >
+                            Riwayat ({q.revisionHistory?.length})
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                </React.Fragment>
               ))}
             </tbody>
           </table>
         </div>
       </div>
+
+      <Modal
+        isOpen={Boolean(selectedHistoryQuotation)}
+        onClose={() => setSelectedHistoryId(null)}
+        title={`Riwayat Quotation${selectedHistoryQuotation ? ` · ${selectedHistoryQuotation.quotationNo}` : ''}`}
+        maxWidth="2xl"
+      >
+        {selectedHistoryQuotation?.revisionHistory?.length ? (
+          <ul className="space-y-2">
+            {[...getQuotationRevisionHistoryChanges(selectedHistoryQuotation.revisionHistory, selectedHistoryQuotation)].reverse().map((entry) => (
+              <li key={`${selectedHistoryQuotation.id}-${entry.revisionNumber}`} className="rounded-lg border border-slate-200 p-3">
+                <p className="text-sm font-bold text-slate-900">
+                  Revisi {entry.revisionNumber} · {new Date(entry.revisedAt).toLocaleString('id-ID')}
+                </p>
+                {entry.changes.length > 0 ? (
+                  <ul className="mt-2 space-y-2">
+                    {entry.changes.map((change) => (
+                      <li key={`${entry.revisionNumber}-${change.field}`} className="rounded-md bg-slate-50 p-2 text-xs">
+                        <p className="font-semibold text-slate-700">{change.field}</p>
+                        <p className="mt-1 text-slate-600">Sebelum: {change.before}</p>
+                        <p className="text-slate-900">Sesudah: {change.after}</p>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-2 text-xs text-slate-500">Tidak ada perubahan data pada revisi ini.</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-500">
+            Belum ada riwayat revisi untuk quotation ini.
+          </p>
+        )}
+      </Modal>
 
       {/* DETAIL MODAL (SKPL-WF-09) */}
       <Modal
@@ -194,14 +378,10 @@ export const QuotationList: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-4 bg-emerald-50/50 rounded-xl border border-emerald-100 flex justify-between items-center">
+            <div className="p-4 bg-emerald-50/50 rounded-xl border border-emerald-100">
               <div>
                 <p className="text-[10px] font-semibold text-slate-500 uppercase">Total Nilai Penawaran (Selling)</p>
                 <p className="text-lg font-black text-slate-900">Rp {selectedQuotation.totalSellingEst.toLocaleString('id-ID')}</p>
-              </div>
-              <div className="text-right">
-                <p className="text-[10px] font-semibold text-slate-500 uppercase">Margin Keuntungan</p>
-                <p className="text-base font-bold text-emerald-600">+Rp {selectedQuotation.estimatedMargin.toLocaleString('id-ID')}</p>
               </div>
             </div>
 
@@ -220,11 +400,15 @@ export const QuotationList: React.FC = () => {
       {/* CREATE QUOTATION MODAL */}
       <Modal
         isOpen={isAddModalOpen}
-        onClose={() => setIsAddModalOpen(false)}
-        title="Buat Quotation Penawaran Baru"
+        onClose={() => {
+          setIsAddModalOpen(false);
+          setEditingQuotationId(null);
+        }}
+        title={editingQuotationId ? 'Edit Quotation' : 'Buat Quotation Penawaran Baru'}
         maxWidth="lg"
       >
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+        <form ref={formRef} onSubmit={handleSubmit} className="space-y-4 text-xs">
+          {saveError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-xs text-red-700">{saveError}</p>}
           <div>
             <label className="block font-bold text-slate-700 uppercase tracking-wider text-[10px] mb-1">
               Customer *
@@ -338,19 +522,67 @@ export const QuotationList: React.FC = () => {
           <div className="pt-4 border-t border-slate-100 flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setIsAddModalOpen(false)}
+              onClick={() => {
+                setIsAddModalOpen(false);
+                setEditingQuotationId(null);
+              }}
               className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
             >
               Batal
             </button>
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold"
-            >
-              Simpan & Kirim
+            <button type="button" onClick={requestDraftSave} className="px-4 py-2 rounded-xl border border-slate-300 bg-slate-100 font-bold text-slate-700 shadow-sm transition hover:bg-slate-200">
+              Simpan Draft
             </button>
+            {editingQuotationId && quotations.find((quotation) => quotation.id === editingQuotationId)?.workflowStage !== 'draft' && (
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold"
+              >
+                Simpan Perubahan
+              </button>
+            )}
           </div>
         </form>
+      </Modal>
+      <Modal
+        isOpen={isConfirmationOpen}
+        onClose={() => setIsConfirmationOpen(false)}
+        title={confirmationAction === 'draft'
+          ? 'Konfirmasi Simpan Draft'
+          : confirmationAction === 'send_to_support'
+            ? 'Konfirmasi Kirim Quotation'
+            : 'Konfirmasi Simpan Perubahan'}
+        maxWidth="sm"
+      >
+        <div className="space-y-5">
+          <p className="text-sm text-slate-700">
+            {confirmationAction === 'draft'
+              ? 'Apa Anda yakin untuk menyimpan quotation sebagai Draft?'
+              : confirmationAction === 'send_to_support'
+                ? 'Apa Anda yakin untuk mengirim quotation ke Sales Support?'
+                : 'Apa Anda yakin untuk menyimpan perubahan quotation?'}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setIsConfirmationOpen(false)}
+              className="rounded-xl bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-200"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={confirmSaveQuotation}
+              className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white hover:bg-blue-700"
+            >
+              {confirmationAction === 'draft'
+                ? 'Ya, Simpan Draft'
+                : confirmationAction === 'send_to_support'
+                  ? 'Ya, Kirim ke Sales Support'
+                  : 'Ya, Simpan Perubahan'}
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

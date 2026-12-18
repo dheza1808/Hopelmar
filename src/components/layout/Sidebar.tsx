@@ -11,9 +11,7 @@ import {
   ClipboardList,
   FolderOpen,
   ReceiptText,
-  CreditCard,
   Wallet,
-  Scale,
   History,
   LogOut
 } from 'lucide-react';
@@ -58,10 +56,15 @@ export const roleNavItems: Record<
 
   accounting: [
     { id: 'dashboard', label: 'Dashboard Keuangan', icon: LayoutDashboard },
+    { id: 'business-monitoring', label: 'Business Monitoring', icon: BarChart3 },
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
-    { id: 'payments', label: 'Pembayaran Masuk', icon: CreditCard },
     { id: 'pnl-data', label: 'Data PNL', icon: BarChart3 },
-    { id: 'margin-report', label: 'Laporan Margin', icon: Scale },
+  ],
+
+  bod: [
+    { id: 'dashboard', label: 'Dashboard BOD', icon: LayoutDashboard },
+    { id: 'business-monitoring', label: 'Business Monitoring', icon: BarChart3 },
+    { id: 'job-history', label: 'Riwayat Job Order', icon: History },
   ],
 };
 
@@ -76,6 +79,7 @@ const roleLabels: Record<UserRole, string> = {
   exim: 'Exim',
   admin_invoice: 'Admin Invoice',
   accounting: 'Accounting',
+  bod: 'BOD',
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({

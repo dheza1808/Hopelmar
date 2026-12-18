@@ -44,7 +44,7 @@ const otherUomValue = '__other_uom__';
 
 export const createDefaultQuotationRateSections = (): QuotationRateSections => ({
   freightType: 'ocean',
-  oceanFreight: [createRateLine('Ocean Freight Ningbo')],
+  oceanFreight: [createRateLine()],
   exw: [
     createRateLine('BOOKING CHARGES', 'Per container'),
     createRateLine('THC', 'Per container'),
