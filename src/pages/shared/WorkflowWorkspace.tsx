@@ -3,7 +3,7 @@ import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { roleNavItems } from '../../components/layout/Sidebar';
 import { useAuth } from '../../context/AuthContext';
 import { CustomerAccount, DebitNoteLineItem, Invoice, Job, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
-import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ClipboardList, Clock3, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Printer, Search, Send, Trash2, Truck, Users, Wallet } from 'lucide-react';
+import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ClipboardList, Clock3, CreditCard, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Printer, Search, Send, Trash2, Truck, Users, Wallet } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { getQuotationRateColumns, getQuotationRateValues } from '../../lib/quotationRateColumns';
 import {
@@ -17,6 +17,7 @@ import {
   printSoaDocument,
 } from '../../lib/printDocument';
 import { downloadPettyCashExcel } from '../../lib/exportPettyCashExcel';
+import { buildBusinessMonitoringRows, BUSINESS_COST_COLUMNS, BUSINESS_INFO_COLUMNS, BUSINESS_RESULT_COLUMNS, getBusinessMonitoringCells, getBusinessMonitoringTotals } from '../../lib/businessMonitoring';
 import { clearLastSubmittedFormDraft } from '../../lib/formDrafts';
 import {
   PETTY_CASH_CATEGORIES,
@@ -35,6 +36,16 @@ import type { RolePageViews } from './rolePageTypes';
 import type { WorkspaceNotification, WorkspaceSearchResult } from '../../components/layout/Navbar';
 
 const currency = (amount: number) => `Rp ${amount.toLocaleString('id-ID')}`;
+const excelColumnName = (columnNumber: number) => {
+  let number = columnNumber;
+  let name = '';
+  while (number > 0) {
+    const remainder = (number - 1) % 26;
+    name = String.fromCharCode(65 + remainder) + name;
+    number = Math.floor((number - 1) / 26);
+  }
+  return name;
+};
 const getLocalDateString = (date = new Date()) => (
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 );
@@ -319,7 +330,7 @@ const roleTitles = {
   sales_support: 'Sales Support',
   exim: 'Exim',
   admin_invoice: 'Admin Invoice',
-  accounting: 'Accounting',
+  super_admin: 'Super Admin',
 } as const;
 
 const quotationStageLabels: Record<Quotation['workflowStage'], string> = {
@@ -580,6 +591,10 @@ export const WorkflowWorkspace: React.FC = () => {
     updateDocumentStatus,
     updateInvoiceStatus,
   } = useAuth();
+  const businessMonitoringRows = useMemo(
+    () => buildBusinessMonitoringRows(jobs, invoices, vendorBills, debitNotes),
+    [debitNotes, invoices, jobs, vendorBills],
+  );
   const [activeTab, setActiveTab] = useState(() => {
     if (!user?.id || !userRole) return 'dashboard';
     try {
@@ -593,6 +608,9 @@ export const WorkflowWorkspace: React.FC = () => {
   const [actionError, setActionError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [formError, setFormError] = useState('');
+  const [businessExporting, setBusinessExporting] = useState(false);
+  const [businessExportError, setBusinessExportError] = useState('');
+  const [businessMonitoringFocus, setBusinessMonitoringFocus] = useState('');
   const [jobHistorySearch, setJobHistorySearch] = useState('');
   const [jobHistoryStage, setJobHistoryStage] = useState<JobWorkflowStage | 'all'>('all');
   const [jobHistoryQuickFilter, setJobHistoryQuickFilter] = useState<'all' | 'in-progress' | 'follow-up' | 'done'>('all');
@@ -927,6 +945,23 @@ export const WorkflowWorkspace: React.FC = () => {
   }, [user?.id]);
 
   const role = userRole;
+  useEffect(() => {
+    if (role !== 'super_admin') return;
+    if (activeTab !== 'business-monitoring') {
+      if (businessMonitoringFocus) setBusinessMonitoringFocus('');
+      return;
+    }
+    if (!businessMonitoringFocus) return;
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById(`business-column-${businessMonitoringFocus}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+        inline: 'center',
+      });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeTab, businessMonitoringFocus, role]);
+
   const workspaceNotifications = useMemo<WorkspaceNotification[]>(() => {
     const items: WorkspaceNotification[] = [];
     const push = (id: string, title: string, message: string, tab: string) => {
@@ -969,10 +1004,10 @@ export const WorkflowWorkspace: React.FC = () => {
       });
     }
 
-    if (role === 'accounting' || role === 'admin_invoice') {
+    if (role === 'admin_invoice') {
       invoices.filter((item) => item.outstandingBalance > 0
         && (item.status === 'unpaid' || item.status === 'partial' || item.status === 'overdue')).forEach((item) => {
-        push(`invoice-${item.id}-${item.status}`, 'Invoice belum lunas', `${item.invoiceNo} · ${item.customerName} · Sisa ${currency(item.outstandingBalance)}.`, role === 'admin_invoice' ? 'soa' : 'payments');
+        push(`invoice-${item.id}-${item.status}`, 'Invoice belum lunas', `${item.invoiceNo} · ${item.customerName} · Sisa ${currency(item.outstandingBalance)}.`, 'soa');
       });
     }
 
@@ -1019,6 +1054,10 @@ export const WorkflowWorkspace: React.FC = () => {
 
   const roleTitle = roleTitles[role];
   const activeLabel = roleNavItems[role].find((item) => item.id === activeTab)?.label || roleTitle;
+  const openBusinessMonitoring = (focusColumn = 'A') => {
+    setBusinessMonitoringFocus(focusColumn);
+    setActiveTab('business-monitoring');
+  };
 
   const runAction = (action: () => void): boolean => {
     setActionError('');
@@ -2421,6 +2460,7 @@ export const WorkflowWorkspace: React.FC = () => {
       detail: string;
       icon: typeof BriefcaseBusiness;
       tone: string;
+      focusColumn?: string;
     }[] = (() => {
       switch (role) {
         case 'sales_support':
@@ -2448,19 +2488,25 @@ export const WorkflowWorkspace: React.FC = () => {
             { label: 'Sisa piutang', value: currency(outstandingAmount), tab: 'soa', caption: 'Total tagihan yang belum lunas', detail: 'Lihat sisa piutang', icon: Wallet, tone: 'bg-rose-50 text-rose-600' },
           ];
         }
-        case 'accounting':
+        case 'super_admin': {
+          const unpaidInvoices = invoices.filter((item) => item.outstandingBalance > 0);
+          const currentMargin = businessMonitoringRows.reduce(
+            (sum, row) => sum + getBusinessMonitoringTotals(row).grossProfit,
+            0,
+          );
           return [
-            { label: 'Pembayaran Masuk', value: invoices.filter((item) => item.outstandingBalance > 0).length, tab: 'payments', caption: 'Invoice menunggu pelunasan', detail: 'Catat pembayaran masuk', icon: Clock3, tone: 'bg-amber-50 text-amber-600' },
-            { label: 'Data PNL', value: pnlReports.length, tab: 'pnl-data', caption: 'Laporan tersedia', detail: 'Buka data PNL', icon: BarChart3, tone: 'bg-blue-50 text-blue-600' },
-            { label: 'Belum rekonsiliasi', value: vendorBills.filter((item) => !item.reconciled).length, tab: 'pnl-data', caption: 'Tagihan perlu diperiksa', detail: 'Buka rekonsiliasi', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
-            { label: 'Margin terkini', value: currency(jobs.reduce((sum, item) => sum + item.sellingPrice + item.additionalCost - item.costingTotal, 0)), tab: 'margin-report', caption: 'Ringkasan margin pekerjaan', detail: 'Buka laporan margin', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
+          { label: 'Invoice belum lunas', value: unpaidInvoices.length, tab: 'business-monitoring', caption: 'Invoice masih memiliki saldo', detail: 'Ringkasan status pembayaran', icon: CreditCard, tone: 'bg-amber-50 text-amber-600' },
+          { label: 'Data PNL', value: pnlReports.length, tab: 'business-monitoring', caption: 'Laporan tersedia', detail: 'Jumlah laporan tersimpan', icon: BarChart3, tone: 'bg-blue-50 text-blue-600' },
+          { label: 'Belum rekonsiliasi', value: vendorBills.filter((item) => !item.reconciled).length, tab: 'business-monitoring', caption: 'Tagihan vendor perlu diperiksa', detail: 'Ringkasan tagihan vendor', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
+          { label: 'Laba Kotor (GP)', value: currency(currentMargin), tab: 'business-monitoring', focusColumn: 'AS', caption: 'Estimasi laba kotor pekerjaan', detail: 'Lihat total GP per job', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
           ];
+        }
         default:
           return [];
       }
     })();
 
-    const chartItems: { label: string; value: number; display: string; tab: string; color: string }[] = (() => {
+    const chartItems: { label: string; value: number; display: string; tab: string; color: string; focusColumn?: string }[] = (() => {
       switch (role) {
         case 'sales_support': {
           const readyQuotations = quotations.filter((item) => item.workflowStage === 'ready_for_support').length;
@@ -2494,12 +2540,12 @@ export const WorkflowWorkspace: React.FC = () => {
             { label: 'Pengeluaran operasional', value: operationalExpenses, display: currency(operationalExpenses), tab: 'petty-cash', color: 'from-blue-500 to-cyan-400' },
           ];
         }
-        case 'accounting': {
+        case 'super_admin': {
           const reconciledAmount = vendorBills.filter((item) => item.reconciled).reduce((sum, item) => sum + item.amount, 0);
           const unreconciledAmount = vendorBills.filter((item) => !item.reconciled).reduce((sum, item) => sum + item.amount, 0);
           return [
-            { label: 'Tagihan vendor direkonsiliasi', value: reconciledAmount, display: currency(reconciledAmount), tab: 'pnl-data', color: 'from-emerald-500 to-teal-400' },
-            { label: 'Tagihan menunggu rekonsiliasi', value: unreconciledAmount, display: currency(unreconciledAmount), tab: 'pnl-data', color: 'from-amber-500 to-orange-400' },
+            { label: 'Tagihan vendor direkonsiliasi', value: reconciledAmount, display: currency(reconciledAmount), tab: 'business-monitoring', color: 'from-emerald-500 to-teal-400' },
+            { label: 'Tagihan menunggu rekonsiliasi', value: unreconciledAmount, display: currency(unreconciledAmount), tab: 'business-monitoring', color: 'from-amber-500 to-orange-400' },
           ];
         }
         default:
@@ -2508,7 +2554,7 @@ export const WorkflowWorkspace: React.FC = () => {
     })();
     const chartMaxValue = Math.max(1, ...chartItems.map((item) => item.value));
 
-    const attentionItems: { id: string; title: string; description: string; tab: string }[] = (() => {
+    const attentionItems: { id: string; title: string; description: string; tab: string; focusColumn?: string }[] = (() => {
       switch (role) {
         case 'sales_support':
           return [
@@ -2558,25 +2604,16 @@ export const WorkflowWorkspace: React.FC = () => {
               tab: 'soa',
             }))
             .slice(0, 3);
-        case 'accounting':
-          return [
-            ...invoices
-              .filter((item) => item.outstandingBalance > 0)
-              .map((item) => ({
-                id: `acc-inv-${item.id}`,
-                title: `${item.invoiceNo} · ${item.customerName}`,
-                description: `Pembayaran belum lunas ${currency(item.outstandingBalance)}`,
-                tab: 'payments',
-              })),
-            ...vendorBills
-              .filter((item) => !item.reconciled)
-              .map((item) => ({
-                id: `vendor-bill-${item.id}`,
-                title: `${item.vendorName} · ${item.jobNumber}`,
-                description: `${item.invoiceNumber} · ${currency(item.amount)}`,
-                tab: 'pnl-data',
-              })),
-          ].slice(0, 3);
+        case 'super_admin':
+          return invoices
+            .filter((item) => item.outstandingBalance > 0)
+            .map((item) => ({
+              id: `super-admin-invoice-${item.id}`,
+              title: `${item.invoiceNo} · ${item.customerName}`,
+              description: `Pembayaran belum lunas ${currency(item.outstandingBalance)}`,
+              tab: 'business-monitoring',
+            }))
+            .slice(0, 3);
         default:
           return [];
       }
@@ -2592,15 +2629,17 @@ export const WorkflowWorkspace: React.FC = () => {
             <div>
               <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-red-200 backdrop-blur-sm">
                 <span className="h-1.5 w-1.5 rounded-full bg-red-300" />
-                {role === 'admin_invoice' ? 'Billing workspace' : roleTitles[role]}
+                {role === 'admin_invoice' ? 'Billing workspace' : role === 'super_admin' ? 'Super Admin' : roleTitles[role]}
               </span>
               <h2 className="mt-2 text-2xl font-black tracking-tight text-white">
-                {role === 'admin_invoice' ? 'Billing & Invoice Overview' : 'Pantauan operasional'}
+                {role === 'admin_invoice' ? 'Billing & Invoice Overview' : role === 'super_admin' ? 'Dashboard' : 'Pantauan operasional'}
               </h2>
               <p className="mt-1 text-xs text-slate-300">
                 {role === 'admin_invoice'
                   ? 'Pantau job siap invoice, tagihan customer, dan sisa piutang.'
-                  : 'Ringkasan kinerja dan pekerjaan yang perlu diperhatikan.'}
+                  : role === 'super_admin'
+                    ? 'Ikhtisar kinerja bisnis dan hal yang perlu menjadi perhatian.'
+                    : 'Ringkasan kinerja dan pekerjaan yang perlu diperhatikan.'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
@@ -2628,11 +2667,15 @@ export const WorkflowWorkspace: React.FC = () => {
           </div>
         </section>
         <section className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-4" aria-label="Ringkasan dashboard">
-          {stats.map(({ label, value, tab, caption, detail, icon: Icon, tone }) => (
+          {stats.map(({ label, value, tab, caption, detail, icon: Icon, tone, focusColumn }) => {
+            const canOpen = role !== 'super_admin' || Boolean(focusColumn);
+            return (
             <button
               key={label}
               type="button"
+              disabled={!canOpen}
               onClick={() => {
+                if (!canOpen) return;
                 if (role === 'admin_invoice') {
                   if (label === 'Job siap invoice') setSelectedBillingSummary('readyJobs');
                   if (label === 'Total invoice') {
@@ -2656,44 +2699,61 @@ export const WorkflowWorkspace: React.FC = () => {
                     setInvoiceSearch('');
                   }
                 }
-                setActiveTab(tab);
+                if (role === 'super_admin') openBusinessMonitoring(focusColumn || 'A');
+                else setActiveTab(tab);
               }}
-              aria-label={`${label}: ${value}. Buka ${detail}`}
-              className="group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-rose-200 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+              aria-label={`${label}: ${value}${canOpen ? `. Buka ${detail}` : ''}`}
+              className={`group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
+                canOpen ? 'transition-all hover:-translate-y-0.5 hover:border-rose-200 hover:shadow-md' : 'cursor-default'
+              }`}
             >
               <span className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-rose-400 via-orange-300 to-amber-200" />
               <span className="flex items-start justify-between gap-3">
                 <span className="text-xs font-bold text-slate-600">{label}</span>
-                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition-transform group-hover:rotate-3 group-hover:scale-105 ${tone}`}>
+                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${tone} ${canOpen ? 'transition-transform group-hover:rotate-3 group-hover:scale-105' : ''}`}>
                   <Icon className="h-5 w-5" />
                 </span>
               </span>
               <span className="mt-1 block break-words text-2xl font-black leading-tight tracking-tight text-slate-900">{value}</span>
               <span className="mt-1 block text-xs text-slate-500">{caption}</span>
-              <span className="mt-3 inline-flex items-center gap-1 text-[11px] font-bold text-rose-700">
+              <span className={`mt-3 inline-flex items-center gap-1 text-[11px] font-bold ${canOpen ? 'text-rose-700' : 'text-slate-500'}`}>
                 {detail}
-                <ArrowUpRight className="h-3.5 w-3.5 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+                {canOpen && <ArrowUpRight className="h-3.5 w-3.5 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />}
               </span>
             </button>
-          ))}
+            );
+          })}
         </section>
         <section className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
           <div className="rounded-2xl border border-slate-200/80 bg-gradient-to-br from-slate-50 via-white to-sky-50/70 p-4">
             <div className="mb-4 flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">Aktivitas bisnis</h2>
-                <p className="mt-0.5 text-[11px] text-slate-500">Pilih indikator untuk melihat rinciannya.</p>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  {role === 'super_admin'
+                    ? 'Perbandingan tagihan vendor yang sudah dan belum direkonsiliasi.'
+                    : 'Pilih indikator untuk melihat rinciannya.'}
+                </p>
               </div>
               <span className="rounded-xl bg-white p-2 text-sky-700 shadow-sm"><BarChart3 className="h-4 w-4" /></span>
             </div>
             <div className="space-y-2">
-              {chartItems.map((item) => (
+              {chartItems.map((item) => {
+                const canOpen = role !== 'super_admin' || Boolean(item.focusColumn);
+                return (
                 <button
                   key={item.label}
                   type="button"
-                  onClick={() => setActiveTab(item.tab)}
-                  className="group w-full rounded-xl p-2.5 text-left transition-colors hover:bg-white hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-                  aria-label={`${item.label}: ${item.display}. Buka halaman terkait`}
+                  disabled={!canOpen}
+                  onClick={() => {
+                    if (!canOpen) return;
+                    if (role === 'super_admin') openBusinessMonitoring(item.focusColumn || 'A');
+                    else setActiveTab(item.tab);
+                  }}
+                  className={`group w-full rounded-xl p-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
+                    canOpen ? 'transition-colors hover:bg-white hover:shadow-sm' : 'cursor-default'
+                  }`}
+                  aria-label={`${item.label}: ${item.display}${canOpen ? '. Buka halaman terkait' : ''}`}
                 >
                   <span className="mb-1.5 flex items-center justify-between gap-3 text-xs">
                     <span className="font-medium text-slate-700">{item.label}</span>
@@ -2701,19 +2761,22 @@ export const WorkflowWorkspace: React.FC = () => {
                   </span>
                   <span className="block h-2 overflow-hidden rounded-full bg-slate-200/70">
                     <span
-                      className={`block h-full rounded-full bg-gradient-to-r transition-all duration-500 group-hover:brightness-105 ${item.color}`}
+                      className={`block h-full rounded-full bg-gradient-to-r transition-all duration-500 ${canOpen ? 'group-hover:brightness-105' : ''} ${item.color}`}
                       style={{ width: `${Math.min(100, (item.value / chartMaxValue) * 100)}%` }}
                     />
                   </span>
                 </button>
-              ))}
+                );
+              })}
             </div>
           </div>
           <div className="overflow-hidden rounded-2xl border border-amber-100 bg-gradient-to-br from-amber-50/70 via-white to-orange-50/50">
             <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-4">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">Perlu ditindaklanjuti</h2>
-                <p className="mt-0.5 text-[11px] text-slate-500">Maksimal 3 pekerjaan prioritas.</p>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  {role === 'super_admin' ? 'Invoice yang masih memiliki saldo.' : 'Maksimal 3 pekerjaan prioritas.'}
+                </p>
               </div>
               <span className="rounded-full bg-amber-100/80 px-2.5 py-1 text-[10px] font-bold text-amber-800">Prioritas</span>
             </div>
@@ -2723,15 +2786,19 @@ export const WorkflowWorkspace: React.FC = () => {
                   <button
                     key={item.id}
                     type="button"
+                    disabled={role === 'super_admin'}
                     onClick={() => {
+                      if (role === 'super_admin') return;
                       if (role === 'admin_invoice') setInvoiceStatusFilter('unpaid');
                       setActiveTab(item.tab);
                     }}
-                    className="group flex w-full items-center gap-3 rounded-xl bg-white/80 px-3 py-3 text-left shadow-sm transition-all hover:translate-x-0.5 hover:bg-white hover:shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-                    aria-label={`${item.title}. ${item.description}. Buka halaman terkait`}
+                    className={`group flex w-full items-center gap-3 rounded-xl bg-white/80 px-3 py-3 text-left shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
+                      role === 'super_admin' ? 'cursor-default' : 'transition-all hover:translate-x-0.5 hover:bg-white hover:shadow'
+                    }`}
+                    aria-label={`${item.title}. ${item.description}${role === 'super_admin' ? '' : '. Buka halaman terkait'}`}
                   >
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
-                      <ArrowUpRight className="h-4 w-4" />
+                      {role === 'super_admin' ? <Clock3 className="h-4 w-4" /> : <ArrowUpRight className="h-4 w-4" />}
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-xs font-semibold text-slate-800">{item.title}</span>
@@ -4845,12 +4912,9 @@ export const WorkflowWorkspace: React.FC = () => {
   const renderReports = () => {
     const workflowJobs = jobs.filter((job) => job.workflowStage !== 'legacy');
     return (
-    <Panel title="Laporan margin & PNL" subtitle="Accounting membuat snapshot laporan; Sales & Marketing dapat melihat laporan yang sudah dibuat.">
+    <Panel title="Laporan margin & PNL" subtitle="Ringkasan performa pekerjaan dan laporan PNL yang tersedia.">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">
-          {role === 'accounting' && (
-            <button onClick={() => runAction(createPnlReport)} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-bold text-white">Buat report margin dan PNL</button>
-          )}
         </div>
         {workflowJobs.length > 0 && (
           <button
@@ -4924,6 +4988,129 @@ export const WorkflowWorkspace: React.FC = () => {
           })}</div>}
       </div>
     </Panel>
+    );
+  };
+
+  const renderBusinessMonitoring = () => {
+    const businessRows = businessMonitoringRows;
+    const exportWorkbook = async () => {
+      setBusinessExportError('');
+      setBusinessExporting(true);
+      try {
+        const { downloadBusinessMonitoringExcel } = await import('../../lib/exportBusinessMonitoringExcel');
+        await downloadBusinessMonitoringExcel(businessRows);
+      } catch (caught) {
+        setBusinessExportError(caught instanceof Error ? caught.message : 'Gagal membuat file Excel.');
+      } finally {
+        setBusinessExporting(false);
+      }
+    };
+
+    return (
+      <Panel
+        title="Business Monitoring"
+        subtitle="Format tabel mengikuti workbook Business Monitoring. Rumus total biaya, total income, GP, dan persentase ikut disertakan pada file XLSX."
+      >
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-500">
+            {businessRows.length} job · Data biaya yang tersimpan sebagai total ditandai sumbernya pada kolom NOTE.
+          </div>
+          <button
+            type="button"
+            onClick={() => void exportWorkbook()}
+            disabled={businessExporting}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            {businessExporting ? 'Menyiapkan XLSX...' : 'Download XLSX'}
+          </button>
+        </div>
+        {businessExportError && (
+          <p role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            Gagal mengekspor workbook: {businessExportError}
+          </p>
+        )}
+        {businessRows.length === 0 ? <EmptyState>Belum ada Job Order untuk ditampilkan.</EmptyState> : (
+          <div className="overflow-auto rounded-lg border border-slate-200">
+            <table className="min-w-[4200px] border-collapse text-left text-[10px]">
+              <thead className="sticky top-0 z-10 bg-slate-100 text-slate-700">
+                <tr>
+                  {BUSINESS_INFO_COLUMNS.map((label, index) => (
+                    <th
+                      key={`info-${index}`}
+                      id={`business-column-${excelColumnName(index + 1)}`}
+                      rowSpan={2}
+                      className="border border-slate-300 px-2 py-2 text-center font-bold"
+                    >
+                      {label || <span className="sr-only">Ukuran</span>}
+                    </th>
+                  ))}
+                  <th rowSpan={2} aria-hidden="true" className="border border-slate-300 px-2 py-2" />
+                  <th rowSpan={2} aria-hidden="true" className="border border-slate-300 px-2 py-2" />
+                  <th id="business-column-N" colSpan={BUSINESS_COST_COLUMNS.length - 2} className="border border-slate-300 px-2 py-2 text-center font-bold">COST</th>
+                  <th id="business-column-AL" rowSpan={2} className="border border-slate-300 px-2 py-2 text-center font-bold">{BUSINESS_RESULT_COLUMNS[0]}</th>
+                  <th id="business-column-AM" colSpan={3} className="border border-slate-300 px-2 py-2 text-center font-bold">INCOME</th>
+                  {BUSINESS_RESULT_COLUMNS.slice(4).map((label, index) => {
+                    const columnNumber = 42 + index;
+                    return (
+                      <th
+                        key={`result-${label}`}
+                        id={`business-column-${excelColumnName(columnNumber)}`}
+                        rowSpan={2}
+                        className="border border-slate-300 px-2 py-2 text-center font-bold"
+                      >
+                        {label}
+                      </th>
+                    );
+                  })}
+                </tr>
+                <tr>
+                  {BUSINESS_COST_COLUMNS.map((label, index) => (
+                    <th
+                      key={`cost-${label}`}
+                      id={`business-column-${excelColumnName(12 + index)}`}
+                      className="border border-slate-300 px-2 py-2 text-center font-bold"
+                    >
+                      {label}
+                    </th>
+                  ))}
+                  {BUSINESS_RESULT_COLUMNS.slice(1, 4).map((label, index) => (
+                    <th
+                      key={`income-${label}`}
+                      id={`business-column-${excelColumnName(39 + index)}`}
+                      className="border border-slate-300 px-2 py-2 text-center font-bold"
+                    >
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {businessRows.map((row) => (
+                  <tr key={row.jobNo} className="odd:bg-white even:bg-slate-50">
+                    {getBusinessMonitoringCells(row).map((value, index) => {
+                      const isCurrency = index >= 11 && index <= 44;
+                      const displayValue = isCurrency
+                        ? Number(value) === 0 ? '—' : currency(Number(value))
+                        : index === 46
+                          ? `${Number(value).toFixed(2)}%`
+                          : value === '' ? '—' : String(value);
+                      return (
+                        <td
+                          key={`${row.jobNo}-${index}`}
+                          className={`border border-slate-200 px-2 py-2 ${isCurrency ? 'text-right' : 'text-left'} ${index === 37 || index === 41 || index === 44 ? 'font-bold' : ''}`}
+                        >
+                          {displayValue}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
     );
   };
 
@@ -5220,6 +5407,7 @@ export const WorkflowWorkspace: React.FC = () => {
     soa: renderSoa,
     debitNotes: renderAdmin,
     payments: renderPayments,
+    businessMonitoring: renderBusinessMonitoring,
     pettyCash: renderPettyCash,
     invoicing: renderAdmin,
     accountingInvoices: renderAccountingInvoices,
@@ -6008,19 +6196,11 @@ export const WorkflowWorkspace: React.FC = () => {
           const eximJobs = jobs.filter((job) => job.workflowStage === 'exim_work').length;
           const pendingFieldTasks = fieldTasks.filter((task) => !task.completed).length;
           const totalPettyCash = pettyCashEntries.reduce((sum, entry) => sum + entry.amount, 0);
-          const pnlMargin = jobs
-            .filter((job) => job.workflowStage !== 'legacy')
-            .reduce((margin, job) => {
-              const bills = vendorBills.filter((bill) => bill.jobNumber === job.jobNo);
-              const cost = bills.length > 0
-                ? bills.reduce((sum, bill) => sum + bill.amount, 0)
-                : job.costingTotal;
-              const noteRevenue = debitNotes
-                .filter((note) => note.jobNumber === job.jobNo)
-                .reduce((sum, note) => sum + note.amount, 0);
-              return margin + job.sellingPrice + job.additionalCost + noteRevenue - cost;
-            }, 0);
-          const summaryItems: { tab: string; title: string; value: string; detail: string }[] = (() => {
+          const pnlMargin = businessMonitoringRows.reduce(
+            (margin, row) => margin + getBusinessMonitoringTotals(row).grossProfit,
+            0,
+          );
+          const summaryItems: { tab: string; title: string; value: string; detail: string; focusColumn?: string }[] = (() => {
             switch (role) {
               case 'sales_marketing':
                 return [
@@ -6049,12 +6229,12 @@ export const WorkflowWorkspace: React.FC = () => {
                   { tab: 'soa', title: 'Belum lunas', value: `${openInvoices.length} invoice`, detail: `Sisa piutang ${currency(openInvoices.reduce((sum, invoice) => sum + invoice.outstandingBalance, 0))}` },
                   { tab: 'petty-cash', title: 'Pengeluaran operasional', value: currency(totalPettyCash), detail: `${pettyCashEntries.length} transaksi tercatat` },
                 ];
-              case 'accounting':
+              case 'super_admin':
                 return [
-                  { tab: 'job-history', title: 'Riwayat Job Order', value: `${jobs.length} job`, detail: `${activeJobCount} masih berjalan` },
-                  { tab: 'payments', title: 'Pembayaran Masuk', value: currency(totalPaid), detail: `${paidInvoices} invoice menerima pembayaran` },
-                  { tab: 'pnl-data', title: 'Data PNL', value: `${pnlReports.length} laporan`, detail: 'Ringkasan PNL tersimpan' },
-                  { tab: 'margin-report', title: 'Laporan Margin', value: currency(pnlMargin), detail: `Estimasi margin dari ${jobs.filter((job) => job.workflowStage !== 'legacy').length} job` },
+                  { tab: 'business-monitoring', title: 'Job Order', value: `${jobs.length} job`, detail: `${activeJobCount} masih berjalan`, focusColumn: 'B' },
+                  { tab: 'business-monitoring', title: 'Pembayaran Masuk', value: currency(totalPaid), detail: `${paidInvoices} invoice menerima pembayaran` },
+                  { tab: 'business-monitoring', title: 'Data PNL', value: `${pnlReports.length} laporan`, detail: 'Ringkasan PNL tersimpan' },
+                  { tab: 'business-monitoring', title: 'Laba Kotor (GP)', value: currency(pnlMargin), detail: `Total GP dari ${businessMonitoringRows.length} job`, focusColumn: 'AS' },
                 ];
             }
           })();
@@ -6067,13 +6247,21 @@ export const WorkflowWorkspace: React.FC = () => {
 
           return (
             <div className="space-y-4 text-xs">
-              <p className="text-slate-500">Ringkasan singkat halaman {roleTitle}. Pilih kartu untuk membuka detail.</p>
+              <p className="text-slate-500">
+                {role === 'super_admin'
+                  ? 'Kartu yang terhubung ke detail Monitoring Bisnis dapat dibuka.'
+                  : `Ringkasan singkat halaman ${roleTitle}. Pilih kartu untuk membuka detail.`}
+              </p>
               <div className="grid gap-3 sm:grid-cols-2">
-                {summaryItems.map((item, index) => (
+                {summaryItems.map((item, index) => {
+                  const canOpen = role !== 'super_admin' || Boolean(item.focusColumn);
+                  return (
                   <button
                     key={`${item.tab}-${item.title}`}
                     type="button"
+                    disabled={!canOpen}
                     onClick={() => {
+                      if (!canOpen) return;
                       if (role === 'admin_invoice') {
                         if (item.title === 'Job siap invoice') {
                           setSelectedBillingSummary('readyJobs');
@@ -6093,20 +6281,26 @@ export const WorkflowWorkspace: React.FC = () => {
                           setInvoiceSearch('');
                         }
                       }
-                      setActiveTab(item.tab);
+                      if (role === 'super_admin') openBusinessMonitoring(item.focusColumn || 'A');
+                      else setActiveTab(item.tab);
                       setExecutiveOverviewOpen(false);
                     }}
-                    aria-label={`${item.title}: ${item.value}. Buka halaman`}
-                    className={`group min-w-0 rounded-xl border p-4 text-left transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${cardTones[index % cardTones.length]}`}
+                    aria-label={`${item.title}: ${item.value}${canOpen ? '. Buka halaman' : ''}`}
+                    className={`group min-w-0 rounded-xl border p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                      canOpen
+                        ? `transition hover:-translate-y-0.5 hover:shadow-md ${cardTones[index % cardTones.length]}`
+                        : `cursor-default ${cardTones[index % cardTones.length]}`
+                    }`}
                   >
                     <span className="flex items-center justify-between gap-2">
                       <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{item.title}</span>
-                      <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+                      {canOpen && <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />}
                     </span>
                     <span className="mt-2 block break-words text-lg font-black leading-tight tabular-nums text-slate-900">{item.value}</span>
                     <span className="mt-1 block text-[11px] text-slate-600">{item.detail}</span>
                   </button>
-                ))}
+                  );
+                })}
               </div>
               <div className="flex justify-end border-t border-slate-100 pt-3">
                 <button
