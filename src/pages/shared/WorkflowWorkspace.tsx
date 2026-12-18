@@ -2,13 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { roleNavItems } from '../../components/layout/Sidebar';
 import { useAuth } from '../../context/AuthContext';
-<<<<<<< HEAD
-import { CustomerAccount, DebitNote, DebitNoteLineItem, Invoice, Job, JobCustomsDocumentEntry, JobDocumentType, JobStatus, JobWorkflowStage, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
-import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ChevronDown, ClipboardList, Clock3, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Plus, Printer, Search, Trash2, Truck, Users, Wallet, X } from 'lucide-react';
-=======
-import { CustomerAccount, DebitNoteLineItem, Invoice, Job, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
-import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ClipboardList, Clock3, CreditCard, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Printer, Search, Send, Trash2, Truck, Users, Wallet } from 'lucide-react';
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
+import { CustomerAccount, DebitNote, DebitNoteLineItem, Invoice, Job, JobCustomsDocumentEntry, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
+import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ChevronDown, ClipboardList, Clock3, CreditCard, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Plus, Printer, Search, Send, Trash2, Truck, Users, Wallet, X } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { getQuotationRateColumns, getQuotationRateValues } from '../../lib/quotationRateColumns';
 import {
@@ -22,13 +17,10 @@ import {
   printSoaDocument,
 } from '../../lib/printDocument';
 import { downloadPettyCashExcel } from '../../lib/exportPettyCashExcel';
-<<<<<<< HEAD
-import { downloadExcel } from '../../lib/exportBusinessMonitoringExcel';
+import { downloadBusinessMonitoringExcel, downloadExcel } from '../../lib/exportBusinessMonitoringExcel';
 import { getJobAdditionalCostHistory } from '../../lib/jobAdditionalCostHistory';
 import { getJobCustomsDocumentHistory } from '../../lib/jobCustomsDocumentHistory';
-=======
 import { buildBusinessMonitoringRows, BUSINESS_COST_COLUMNS, BUSINESS_INFO_COLUMNS, BUSINESS_RESULT_COLUMNS, getBusinessMonitoringCells, getBusinessMonitoringTotals } from '../../lib/businessMonitoring';
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
 import { clearLastSubmittedFormDraft } from '../../lib/formDrafts';
 import {
   PETTY_CASH_CATEGORIES,
@@ -48,6 +40,16 @@ import type { WorkspaceNotification, WorkspaceSearchResult } from '../../compone
 import { getQuotationRevisionHistoryChanges } from '../../lib/quotationRevisionChanges';
 
 const currency = (amount: number) => `Rp ${amount.toLocaleString('id-ID')}`;
+const excelColumnName = (columnNumber: number) => {
+  let number = columnNumber;
+  let name = '';
+  while (number > 0) {
+    const remainder = (number - 1) % 26;
+    name = String.fromCharCode(65 + remainder) + name;
+    number = Math.floor((number - 1) / 26);
+  }
+  return name;
+};
 const getCreatedAtTimestamp = (value?: string, fallback?: string) => {
   const timestamp = Date.parse(value || '');
   if (!Number.isNaN(timestamp)) return timestamp;
@@ -361,12 +363,9 @@ const roleTitles = {
   sales_support: 'Sales Support',
   exim: 'Exim',
   admin_invoice: 'Admin Invoice',
-<<<<<<< HEAD
   accounting: 'Accounting',
   bod: 'BOD',
-=======
   super_admin: 'Super Admin',
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
 } as const;
 
 const quotationStageLabels: Record<Quotation['workflowStage'], string> = {
@@ -874,8 +873,9 @@ export const WorkflowWorkspace: React.FC = () => {
       setActionError('Kode awalan Job Number wajib diisi.');
       return;
     }
+    const hasSellingEstimate = quotationToIssue.totalSellingEst > 0;
     const margin = quotationToIssue.totalSellingEst - quotationToIssue.totalCostEst;
-    if (margin < 0 && !negativeMarginApproved) {
+    if (hasSellingEstimate && margin < 0 && !negativeMarginApproved) {
       setActionError('Persetujuan margin minus wajib dicentang sebelum Job Number diterbitkan.');
       return;
     }
@@ -1116,11 +1116,7 @@ export const WorkflowWorkspace: React.FC = () => {
     if (role === 'admin_invoice') {
       invoices.filter((item) => item.outstandingBalance > 0
         && (item.status === 'unpaid' || item.status === 'partial' || item.status === 'overdue')).forEach((item) => {
-<<<<<<< HEAD
-        push(`invoice-${item.id}-${item.status}`, 'Invoice belum lunas', `${item.invoiceNo} · ${item.customerName} · Sisa ${currency(item.outstandingBalance)}.`, role === 'admin_invoice' ? 'soa' : 'business-monitoring');
-=======
         push(`invoice-${item.id}-${item.status}`, 'Invoice belum lunas', `${item.invoiceNo} · ${item.customerName} · Sisa ${currency(item.outstandingBalance)}.`, 'soa');
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
       });
     }
 
@@ -1275,8 +1271,45 @@ export const WorkflowWorkspace: React.FC = () => {
       return;
     }
     const totalSellingEst = Number(quotationForm.totalSellingEst);
-    if (totalSellingEst <= 0 || quotationForm.totalCostEst < 0) {
-      setFormError('Total penawaran harus lebih dari nol dan estimasi biaya tidak boleh negatif.');
+    if (quotationForm.totalCostEst < 0) {
+      setFormError('Estimasi biaya tidak boleh negatif.');
+      return;
+    }
+
+    if (editingQuotationId) {
+      if (!customer) {
+        setFormError('Customer quotation tidak ditemukan.');
+        return;
+      }
+      const saved = runAction(() => updateQuotationDetails(editingQuotationId, {
+        customerId: customer.id,
+        customerName: customer.companyName,
+        customerType: quotationForm.customerType,
+        salesPic: quotationForm.salesPic,
+        rfqNo: quotationForm.rfqNo.trim(),
+        incoterm: quotationForm.incoterm.trim(),
+        origin: quotationForm.origin,
+        destination: quotationForm.destination,
+        serviceType: quotationForm.serviceType,
+        cargoDescription: quotationForm.cargoDescription,
+        totalSellingEst,
+        totalCostEst: Number(quotationForm.totalCostEst),
+        validUntil: quotationForm.validUntil,
+        paymentTerms: quotationForm.paymentTerms,
+        notes: quotationForm.notes,
+        rateSections: quotationForm.rateSections,
+      }, quotationConfirmationAction));
+      if (saved) {
+        setSelectedQuotationHistoryId(editingQuotationId);
+        setEditingQuotationId(null);
+        setQuotationForm(createQuotationFormState(customers));
+        setFormError('');
+        setSuccessMessage(quotationConfirmationAction === 'draft'
+          ? 'Quotation disimpan sebagai Draft.'
+          : quotationConfirmationAction === 'send_to_support'
+            ? 'Quotation dikirim ke Sales Support.'
+            : 'Perubahan quotation disimpan dan dicatat dalam riwayat revisi.');
+      }
       return;
     }
 
@@ -1519,8 +1552,8 @@ export const WorkflowWorkspace: React.FC = () => {
       setFormError('Isi mata uang pada setiap baris yang memiliki tarif.');
       return;
     }
-    if (revision.totalSellingEst <= 0 || revision.totalCostEst < 0) {
-      setFormError('Total penawaran harus lebih dari nol dan estimasi biaya tidak boleh negatif.');
+    if (revision.totalCostEst < 0) {
+      setFormError('Estimasi biaya tidak boleh negatif.');
       return;
     }
     if (runAction(() => reviseQuotation(quotationId, revision))) {
@@ -1838,10 +1871,6 @@ export const WorkflowWorkspace: React.FC = () => {
                   Estimasi biaya internal (Rp)
                   <input required min="0" type="number" value={quotationForm.totalCostEst} onChange={(event) => setQuotationForm({ ...quotationForm, totalCostEst: Number(event.target.value) })} className="w-full rounded border border-slate-300 px-3 py-2 text-sm" />
                 </label>
-                <label className="space-y-1 text-xs font-semibold text-slate-600">
-                  Estimasi selling untuk workflow (Rp)
-                  <input required min="1" type="number" value={quotationForm.totalSellingEst || ''} onChange={(event) => setQuotationForm({ ...quotationForm, totalSellingEst: Number(event.target.value) })} className="w-full rounded border border-slate-300 px-3 py-2 text-sm" />
-                </label>
               </div>
               <label className="block space-y-1 text-xs font-semibold text-slate-600">
                 Payment Conditions
@@ -1858,7 +1887,7 @@ export const WorkflowWorkspace: React.FC = () => {
           <div className="space-y-2">
             <div>
               <h4 className="text-sm font-bold text-slate-800">Rincian tarif</h4>
-              <p className="text-[11px] text-slate-500">Isi mata uang dan tarif sesuai ukuran/jenis pengiriman. Estimasi selling internal di atas dipakai untuk alur Job Order dan invoice, bukan dicetak sebagai total tarif.</p>
+              <p className="text-[11px] text-slate-500">Isi mata uang dan tarif sesuai ukuran/jenis pengiriman. Nilai jual dan total invoice ditetapkan Admin Invoice saat membuat invoice.</p>
             </div>
             <QuotationRateEditor
               value={quotationForm.rateSections}
@@ -1873,7 +1902,7 @@ export const WorkflowWorkspace: React.FC = () => {
               <textarea rows={2} value={quotationForm.notes} onChange={(event) => setQuotationForm({ ...quotationForm, notes: event.target.value })} className="w-full rounded border border-slate-300 px-3 py-2 text-sm" />
             </label>
             <div className="w-full max-w-sm space-y-2 text-xs">
-              <div className="flex justify-between"><span>Estimasi margin internal</span><strong>{currency(quotationForm.totalSellingEst - quotationForm.totalCostEst)}</strong></div>
+              <p className="text-[11px] leading-5 text-slate-500">Harga jual dan margin akan dihitung oleh Admin Invoice saat pembuatan invoice.</p>
               <button type="button" onClick={requestQuotationDraftSave} className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-slate-100 px-4 py-3 text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2">
                 Simpan Draft
               </button>
@@ -1921,7 +1950,11 @@ export const WorkflowWorkspace: React.FC = () => {
                     {quotation.workflowStage !== 'draft' && quotationStageLabels[quotation.workflowStage]}
                     <span>{quotation.workflowStage !== 'draft' && '· '}Revisi {quotation.revisionNumber}</span>
                   </p>
-                  <p className="mt-1 text-xs font-semibold text-slate-700">{currency(quotation.totalSellingEst)}</p>
+                  <p className="mt-1 text-xs font-semibold text-slate-700">
+                    {quotation.totalSellingEst > 0
+                      ? currency(quotation.totalSellingEst)
+                      : 'Harga ditentukan Admin Invoice saat pembuatan invoice'}
+                  </p>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     {quotation.workflowStage !== 'job_created' && (
                       <button
@@ -1985,7 +2018,6 @@ export const WorkflowWorkspace: React.FC = () => {
                     </select>
                     <input aria-label="Jenis layanan revisi" required value={revision.serviceType} onChange={(event) => setRevision({ ...revision, serviceType: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     <input aria-label="Deskripsi barang revisi" required value={revision.cargoDescription} onChange={(event) => setRevision({ ...revision, cargoDescription: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                    <input aria-label="Harga penawaran revisi untuk workflow" required min="1" type="number" value={revision.totalSellingEst} onChange={(event) => setRevision({ ...revision, totalSellingEst: Number(event.target.value) })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     <input aria-label="Estimasi biaya revisi" required min="0" type="number" value={revision.totalCostEst} onChange={(event) => setRevision({ ...revision, totalCostEst: Number(event.target.value) })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     <input aria-label="Berlaku sampai revisi" required type="date" value={revision.validUntil} onChange={(event) => setRevision({ ...revision, validUntil: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                   </div>
@@ -2102,11 +2134,12 @@ export const WorkflowWorkspace: React.FC = () => {
     );
     return (
       <div className="space-y-5">
-        {(section === 'job-orders' || section === 'all') && <Panel title="Quotation final · Siap Terbit Job Number" subtitle="Periksa legalitas dan margin, lalu tinjau pratinjau nomor sebelum Job Order diterbitkan.">
+        {(section === 'job-orders' || section === 'all') && <Panel title="Quotation final · Siap Terbit Job Number" subtitle="Periksa legalitas quotation, lalu tinjau pratinjau nomor sebelum Job Order diterbitkan.">
           <div className="space-y-3">
             {readyQuotes.length === 0 && <EmptyState>Tidak ada quotation yang menunggu Sales Support.</EmptyState>}
             {pagedReadyQuotes.map((quotation) => {
               const customer = customers.find((item) => item.id === quotation.customerId);
+              const hasSellingEstimate = quotation.totalSellingEst > 0;
               const margin = quotation.totalSellingEst - quotation.totalCostEst;
               const legalityReady = quotation.customerType !== 'incidental' || customer?.npwpVerified === true;
               const canIssue = Boolean(customer) && legalityReady;
@@ -2115,7 +2148,12 @@ export const WorkflowWorkspace: React.FC = () => {
                   <div className="min-w-[240px] flex-1">
                     <p className="text-sm font-bold text-slate-900">{quotation.quotationNo} · {quotation.customerName}</p>
                     <p className="mt-1 text-xs text-slate-600">{quotation.serviceType} · {quotation.origin} → {quotation.destination}</p>
-                    <p className="mt-1 text-xs text-slate-600">Biaya auto-fill: <strong>{currency(quotation.totalCostEst)}</strong> · Harga: <strong>{currency(quotation.totalSellingEst)}</strong></p>
+                    <p className="mt-1 text-xs text-slate-600">
+                      Biaya auto-fill: <strong>{currency(quotation.totalCostEst)}</strong>
+                      {hasSellingEstimate
+                        ? <> · Harga: <strong>{currency(quotation.totalSellingEst)}</strong></>
+                        : ' · Harga jual ditetapkan Admin Invoice saat pembuatan invoice'}
+                    </p>
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       {customer?.npwpVerified ? (
                         <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">Legalitas OK</span>
@@ -2127,9 +2165,11 @@ export const WorkflowWorkspace: React.FC = () => {
                       <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-600">
                         Sales: {quotation.salesPic || 'Belum tercatat'}
                       </span>
-                      <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${margin < 0 ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>
-                        {margin < 0 ? `Margin Minus ${currency(margin)}` : `Estimasi Margin ${currency(margin)}`}
-                      </span>
+                      {hasSellingEstimate && (
+                        <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${margin < 0 ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                          {margin < 0 ? `Margin Minus ${currency(margin)}` : `Estimasi Margin ${currency(margin)}`}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <button
@@ -2965,17 +3005,10 @@ export const WorkflowWorkspace: React.FC = () => {
             0,
           );
           return [
-<<<<<<< HEAD
-            { label: 'Business Monitoring', value: jobs.length, tab: 'business-monitoring', caption: 'Rekap shipment dan keuangan', detail: 'Buka Business Monitoring', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
-            { label: 'Riwayat Job Order', value: jobs.length, tab: 'job-history', caption: 'Job Order tercatat', detail: 'Lihat riwayat job', icon: BriefcaseBusiness, tone: 'bg-blue-50 text-blue-600' },
-            { label: 'Data PNL', value: pnlReports.length, tab: 'pnl-data', caption: 'Laporan tersedia', detail: 'Buka data PNL', icon: BarChart3, tone: 'bg-blue-50 text-blue-600' },
-            { label: 'Belum rekonsiliasi', value: vendorBills.filter((item) => !item.reconciled).length, tab: 'pnl-data', caption: 'Tagihan perlu diperiksa', detail: 'Buka rekonsiliasi', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
-=======
           { label: 'Invoice belum lunas', value: unpaidInvoices.length, tab: 'business-monitoring', caption: 'Invoice masih memiliki saldo', detail: 'Ringkasan status pembayaran', icon: CreditCard, tone: 'bg-amber-50 text-amber-600' },
           { label: 'Data PNL', value: pnlReports.length, tab: 'business-monitoring', caption: 'Laporan tersedia', detail: 'Jumlah laporan tersimpan', icon: BarChart3, tone: 'bg-blue-50 text-blue-600' },
           { label: 'Belum rekonsiliasi', value: vendorBills.filter((item) => !item.reconciled).length, tab: 'business-monitoring', caption: 'Tagihan vendor perlu diperiksa', detail: 'Ringkasan tagihan vendor', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
           { label: 'Laba Kotor (GP)', value: currency(currentMargin), tab: 'business-monitoring', focusColumn: 'AS', caption: 'Estimasi laba kotor pekerjaan', detail: 'Lihat total GP per job', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
           ];
         }
         default:
@@ -6057,7 +6090,6 @@ export const WorkflowWorkspace: React.FC = () => {
       setBusinessExportError('');
       setBusinessExporting(true);
       try {
-        const { downloadBusinessMonitoringExcel } = await import('../../lib/exportBusinessMonitoringExcel');
         await downloadBusinessMonitoringExcel(businessRows);
       } catch (caught) {
         setBusinessExportError(caught instanceof Error ? caught.message : 'Gagal membuat file Excel.');
@@ -6465,11 +6497,7 @@ export const WorkflowWorkspace: React.FC = () => {
     exim: renderExim,
     soa: renderSoa,
     debitNotes: renderAdmin,
-<<<<<<< HEAD
-=======
-    payments: renderPayments,
     businessMonitoring: renderBusinessMonitoring,
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
     pettyCash: renderPettyCash,
     invoicing: renderAdmin,
     accountingInvoices: renderAccountingInvoices,
@@ -7015,10 +7043,12 @@ export const WorkflowWorkspace: React.FC = () => {
       >
         {quotationToIssue && (() => {
           const customer = customers.find((item) => item.id === quotationToIssue.customerId);
+          const hasSellingEstimate = quotationToIssue.totalSellingEst > 0;
           const margin = quotationToIssue.totalSellingEst - quotationToIssue.totalCostEst;
           const legalityReady = quotationToIssue.customerType !== 'incidental' || customer?.npwpVerified === true;
           const jobNoParts = getNextJobNumberParts(jobs, jobNumberPrefix);
-          const canIssue = Boolean(customer) && legalityReady && Boolean(jobNoParts.fullNumber) && (margin >= 0 || negativeMarginApproved);
+          const canIssue = Boolean(customer) && legalityReady && Boolean(jobNoParts.fullNumber)
+            && (!hasSellingEstimate || margin >= 0 || negativeMarginApproved);
           const hasOrigin = hasMeaningfulValue(quotationToIssue.origin);
           const hasDestination = hasMeaningfulValue(quotationToIssue.destination);
           const route = hasOrigin || hasDestination
@@ -7075,7 +7105,11 @@ export const WorkflowWorkspace: React.FC = () => {
                 <div>
                   <p className="text-[10px] font-bold uppercase text-slate-500">Estimasi Awal</p>
                   <p className="mt-1 text-slate-700">Cost: <strong>{currency(quotationToIssue.totalCostEst)}</strong></p>
-                  <p className="mt-0.5 text-slate-700">Harga jual: <strong>{currency(quotationToIssue.totalSellingEst)}</strong></p>
+                  <p className="mt-0.5 text-slate-700">
+                    {hasSellingEstimate
+                      ? <>Harga jual: <strong>{currency(quotationToIssue.totalSellingEst)}</strong></>
+                      : 'Harga jual ditetapkan Admin Invoice saat pembuatan invoice.'}
+                  </p>
                 </div>
                 <div className="sm:col-span-2">
                   <p className="text-[10px] font-bold uppercase text-slate-500">Legalitas</p>
@@ -7090,7 +7124,7 @@ export const WorkflowWorkspace: React.FC = () => {
                 </div>
               </div>
 
-              {margin < 0 && (
+              {hasSellingEstimate && margin < 0 && (
                 <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
                   <p className="font-bold text-amber-900">Peringatan: Margin Minus {currency(margin)}</p>
                   <p className="mt-1 text-[11px] leading-relaxed text-amber-800">

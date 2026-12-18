@@ -869,7 +869,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const newQuotation: Quotation = {
       ...data,
       id: `quo-${Date.now()}`,
-      estimatedMargin: data.totalSellingEst - data.totalCostEst,
+      estimatedMargin: data.totalSellingEst > 0 ? data.totalSellingEst - data.totalCostEst : 0,
       salesPic: data.salesPic || user?.fullName || 'Sales & Marketing',
       customerType: data.customerType || 'regular',
       workflowStage: data.workflowStage || 'customer_review',
@@ -928,7 +928,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ? {
           ...item,
           ...updates,
-          estimatedMargin: updates.totalSellingEst - updates.totalCostEst,
+          estimatedMargin: updates.totalSellingEst > 0 ? updates.totalSellingEst - updates.totalCostEst : 0,
           subtotal: updates.totalSellingEst,
           taxAmount: 0,
           lineItems: [{
@@ -1010,7 +1010,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ? {
           ...item,
           ...revision,
-          estimatedMargin: revision.totalSellingEst - revision.totalCostEst,
+          estimatedMargin: revision.totalSellingEst > 0 ? revision.totalSellingEst - revision.totalCostEst : 0,
           subtotal: revision.totalSellingEst,
           taxAmount: 0,
           lineItems: [{
