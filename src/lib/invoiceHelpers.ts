@@ -1,14 +1,69 @@
 import type {
+  BankAccountKey,
   CustomerAccount,
   DebitNote,
   Invoice,
   InvoiceCategorySection,
   InvoiceColumn,
+  InvoiceInsurance,
   InvoiceLineRow,
   Job,
   PettyCashCategory,
   Quotation,
 } from '../types';
+
+export interface BankAccountOption {
+  key: BankAccountKey;
+  label: string;
+  currency: 'IDR' | 'USD';
+  companyName: string;
+  companyAddress: string;
+  accountNo: string;
+  bankName: string;
+  bankAddress: string;
+  swiftCode: string;
+}
+
+export const BANK_ACCOUNT_OPTIONS: BankAccountOption[] = [
+  {
+    key: 'mandiri_idr',
+    label: 'Bank Mandiri (IDR) — 165-00-1606.1971',
+    currency: 'IDR',
+    companyName: 'PT. HOPELMAR INTERNASIONAL',
+    companyAddress: 'Komplek Perkantoran Apartemen Permata Executive Lantai.2<br>R.5 Jl. Raya Pos Pengumben, Jakarta Barat 11550',
+    accountNo: '165-00-1606.1971',
+    bankName: 'MANDIRI BANK',
+    bankAddress: 'CABANG BUSINESS PARK – KEBON JERUK JAKARTA BARAT',
+    swiftCode: 'BMRIIDJA',
+  },
+  {
+    key: 'mandiri_usd',
+    label: 'Bank Mandiri (USD) — [ISI NO. REKENING USD]',
+    currency: 'USD',
+    companyName: 'PT. HOPELMAR INTERNASIONAL',
+    companyAddress: 'Komplek Perkantoran Apartemen Permata Executive Lantai.2<br>R.5 Jl. Raya Pos Pengumben, Jakarta Barat 11550',
+    accountNo: '000-00-0000.0000 (USD - GANTI NO. REKENING)',
+    bankName: 'MANDIRI BANK (USD)',
+    bankAddress: 'CABANG BUSINESS PARK – KEBON JERUK JAKARTA BARAT',
+    swiftCode: 'BMRIIDJA',
+  },
+];
+
+export const getBankAccountOption = (key?: BankAccountKey): BankAccountOption => (
+  BANK_ACCOUNT_OPTIONS.find((item) => item.key === key) || BANK_ACCOUNT_OPTIONS[0]
+);
+
+export const calculateInsuranceAmountIdr = (
+  insurance: Pick<InvoiceInsurance, 'currency' | 'minAmount' | 'tsiAmount' | 'percentage'>,
+  currencyRates?: Record<string, number>,
+): number => {
+  const pctAmount = (Number(insurance.tsiAmount) || 0) * ((Number(insurance.percentage) || 0) / 100);
+  const code = (insurance.currency || 'USD').toUpperCase();
+  const rate = code === 'IDR' ? 1 : (Number(currencyRates?.[code]) > 0 ? Number(currencyRates?.[code]) : 16000);
+  const minIdr = (Number(insurance.minAmount) || 0) * rate;
+  const raw = Math.max(pctAmount, minIdr);
+  return Math.round(raw * 100) / 100;
+};
 
 export const PETTY_CASH_CATEGORIES: PettyCashCategory[] = [
   'Transport',

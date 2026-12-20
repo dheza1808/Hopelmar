@@ -1,5 +1,6 @@
 import hopelmarLogo from '../../assets/hopelmar-logo.jpeg';
 import type {
+  BankAccountKey,
   CustomerAccount,
   DebitNote,
   Invoice,
@@ -16,6 +17,7 @@ import {
   PETTY_CASH_CATEGORIES,
   formatDisplayDateId,
   formatShortDmy,
+  getBankAccountOption,
   getInvoiceSectionColumns,
   numberToIndonesianWords,
   type SoaAgingSummary,
@@ -523,17 +525,19 @@ const hopelmarAddressHtml = `
     www.hopelmarlogistics.com
   </div>`;
 
-const hopelmarBankBoxHtml = (isSoa = false) => `
+const hopelmarBankBoxHtml = (isSoa = false, bankAccountKey?: BankAccountKey) => {
+  const bank = getBankAccountOption(bankAccountKey);
+  return `
   <div class="bank-box">
     <div class="bank-intro">Kindly transfer your payment to our Account</div>
     <table class="bank-table">
       <tbody>
-        <tr><td class="bk-label">COMPANY NAME</td><td class="bk-colon">:</td><td class="bk-val bold">PT. HOPELMAR INTERNASIONAL</td></tr>
-        <tr><td class="bk-label">COMPANY ADDRESSS</td><td class="bk-colon">:</td><td class="bk-val">Komplek Perkantoran Apartemen Permata Executive Lantai.2<br>R.5 Jl. Raya Pos Pengumben, Jakarta Barat 11550</td></tr>
-        <tr><td class="bk-label">ACCOUNT No</td><td class="bk-colon">:</td><td class="bk-val bold">165-00-1606.1971</td></tr>
-        <tr><td class="bk-label">BENEFICIARY BANK</td><td class="bk-colon">:</td><td class="bk-val">MANDIRI BANK</td></tr>
-        <tr><td class="bk-label">BENEFICIARY BANK ADDRESS</td><td class="bk-colon">:</td><td class="bk-val">CABANG BUSINESS PARK – KEBON JERUK JAKARTA BARAT</td></tr>
-        <tr><td class="bk-label">SWIFT CODE</td><td class="bk-colon">:</td><td class="bk-val">BMRIIDJA</td></tr>
+        <tr><td class="bk-label">COMPANY NAME</td><td class="bk-colon">:</td><td class="bk-val bold">${escapeHtml(bank.companyName)}</td></tr>
+        <tr><td class="bk-label">COMPANY ADDRESSS</td><td class="bk-colon">:</td><td class="bk-val">${bank.companyAddress}</td></tr>
+        <tr><td class="bk-label">ACCOUNT No</td><td class="bk-colon">:</td><td class="bk-val bold">${escapeHtml(bank.accountNo)}</td></tr>
+        <tr><td class="bk-label">BENEFICIARY BANK</td><td class="bk-colon">:</td><td class="bk-val">${escapeHtml(bank.bankName)}</td></tr>
+        <tr><td class="bk-label">BENEFICIARY BANK ADDRESS</td><td class="bk-colon">:</td><td class="bk-val">${escapeHtml(bank.bankAddress)}</td></tr>
+        <tr><td class="bk-label">SWIFT CODE</td><td class="bk-colon">:</td><td class="bk-val">${escapeHtml(bank.swiftCode)}</td></tr>
       </tbody>
     </table>
     <div class="bank-note">
@@ -542,6 +546,7 @@ const hopelmarBankBoxHtml = (isSoa = false) => `
         : 'Please submit your bank remitance slip to our Finance Department. Every payment by Check / Bilyet Giro is only considered valid after the Check / Bilyet Giro can be cashed or cleared. This invoice is considered valid if the money has been received in our account.'}
     </div>
   </div>`;
+};
 
 const fmDocumentBaseStyles = `
   @page { size: A4 portrait; margin: 10mm 13mm; }
@@ -564,7 +569,10 @@ const fmDocumentBaseStyles = `
   .main-table th, .main-table td { border: 1px solid #000; padding: 2.5px 5px; vertical-align: middle; height: 17px; }
   .main-table thead th { text-align: center; font-weight: 700; background: #fff; font-size: 10px; border-bottom: 1.5px solid #000; }
   .banner-row td { background: #595959; color: #fff; font-weight: 700; text-align: center; font-size: 9.5px; padding: 3px 6px; letter-spacing: .15px; }
-  .cat-row td { font-weight: 400; background: #fff; }
+  .cat-row td { font-weight: 700; background: #bfbfbf; border-left: none; border-right: none; }
+  .cat-row td:first-child { border-left: 1px solid #000; }
+  .cat-row td:last-child { border-right: 1px solid #000; }
+  .ins-row td { font-weight: 700; background: #a6a6a6; }
   .num { text-align: right; white-space: nowrap; }
   .ctr { text-align: center; white-space: nowrap; }
   .in-words-cell { vertical-align: top !important; padding: 4px 8px !important; }
@@ -661,7 +669,7 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
     const secHasIdrOnly = sec.lines.length > 0 && sec.lines.every((l) => (l.currency || 'IDR').toUpperCase() === 'IDR');
     const showIdrMarker = Boolean(primaryForeignCurrency) && secHasIdrOnly;
     if (sec.title.trim()) {
-      bodyRowsHtml += `<tr class="cat-row"><td></td><td colspan="${Math.max(1, displayCols.length - 1)}">${escapeHtml(sec.title.toUpperCase())}</td><td class="ctr">${showIdrMarker ? 'IDR' : ''}</td></tr>`;
+      bodyRowsHtml += `<tr class="cat-row"><td colspan="${Math.max(1, totalColSpan - 1)}">${escapeHtml(sec.title.trim())}</td><td class="ctr">${showIdrMarker ? 'IDR' : ''}</td></tr>`;
     }
     sec.lines.forEach((line) => {
       const lineCcy = (line.currency || 'IDR').toUpperCase();
@@ -692,6 +700,34 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
       bodyRowsHtml += `<tr><td class="ctr"></td>${cells}</tr>`;
     });
   });
+
+  if (invoice.insurance?.enabled) {
+    const ins = invoice.insurance;
+    const insCcy = (ins.currency || 'USD').toUpperCase();
+    const minSymbol = insCcy === 'USD' ? '$' : `${insCcy} `;
+    const insLabel = `INSURANCE MIN ${minSymbol}${formatAcctNumber(ins.minAmount).replace(/\.00$/, '')}`;
+    if (!hasCustomColumns && displayCols.length === 4) {
+      bodyRowsHtml += `<tr class="ins-row"><td colspan="2">${escapeHtml(insLabel)}</td><td class="num">${escapeHtml(ins.tsiAmount > 0 ? formatAcctNumber(ins.tsiAmount) : '')}</td><td class="ctr">${escapeHtml(`${ins.percentage || 0}%`)}</td><td class="num">${escapeHtml(ins.amountIdr > 0 ? formatAcctNumber(ins.amountIdr) : '-')}</td></tr>`;
+    } else {
+      const insCells = displayCols.map((col) => {
+        switch (col.field) {
+          case 'description':
+            return `<td>${escapeHtml(insLabel)}</td>`;
+          case 'currency':
+            return `<td class="ctr">${escapeHtml(insCcy)}</td>`;
+          case 'unitPrice':
+            return `<td class="num">${escapeHtml(ins.tsiAmount > 0 ? formatAcctNumber(ins.tsiAmount) : '')}</td>`;
+          case 'quantity':
+            return `<td class="ctr">${escapeHtml(`${ins.percentage || 0}%`)}</td>`;
+          case 'amountIdr':
+            return `<td class="num">${escapeHtml(ins.amountIdr > 0 ? formatAcctNumber(ins.amountIdr) : '-')}</td>`;
+          default:
+            return '<td></td>';
+        }
+      }).join('');
+      bodyRowsHtml += `<tr class="ins-row"><td></td>${insCells}</tr>`;
+    }
+  }
 
   const subtotal = invoice.subtotal ?? invoice.totalSelling;
   const vatTaxBase = invoice.vatTaxBase ?? subtotal;
@@ -751,7 +787,7 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
             <td class="num">${escapeHtml(taxAmount > 0 ? formatAcctNumber(taxAmount) : '-')}</td>
           </tr>
           <tr>
-            <td colspan="${labelColSpan}" class="sum-label">STAMP 10000</td>
+            <td colspan="${labelColSpan}" class="sum-label">${escapeHtml(stampFee > 0 && stampFee !== 10000 ? `STAMP ${stampFee}` : 'STAMP 10000')}</td>
             <td class="num">${escapeHtml(stampFee > 0 ? formatAcctNumber(stampFee) : '-')}</td>
           </tr>
           <tr class="sum-full">
@@ -761,7 +797,7 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
         </tbody>
       </table>
 
-      ${hopelmarBankBoxHtml(false)}
+      ${hopelmarBankBoxHtml(false, invoice.bankAccountKey)}
 
       <div class="sig-block">
         <p>Best Regards,</p>
@@ -874,7 +910,7 @@ export const printDebitNoteDocument = (
         </tbody>
       </table>
 
-      ${hopelmarBankBoxHtml(false)}
+      ${hopelmarBankBoxHtml(false, debitNote.bankAccountKey)}
 
       <div class="sig-block">
         <p>Best Regards,</p>

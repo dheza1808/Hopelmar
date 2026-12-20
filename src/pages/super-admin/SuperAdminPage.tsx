@@ -167,6 +167,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({ activeTab, busin
                 <option value="sales_support">Sales Support</option>
                 <option value="exim">Exim</option>
                 <option value="admin_invoice">Admin Invoice</option>
+                <option value="accounting">Accounting</option>
+                <option value="bod">BOD</option>
                 <option value="super_admin">Super Admin</option>
               </select>
             </label>
@@ -219,7 +221,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({ activeTab, busin
                     <td className="px-3 py-3 text-slate-600">{account.username || '-'}</td>
                     <td className="px-3 py-3">
                       <select className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 outline-none focus:border-red-300" value={account.role} onChange={(event) => void callAdmin('update_role', { userId: account.id, role: event.target.value }).catch((caught) => setError(caught instanceof Error ? caught.message : 'Gagal mengubah role.'))}>
-                        <option value="sales_marketing">Sales & Marketing</option><option value="sales_support">Sales Support</option><option value="exim">Exim</option><option value="admin_invoice">Admin Invoice</option><option value="super_admin">Super Admin</option>
+                        <option value="sales_marketing">Sales & Marketing</option><option value="sales_support">Sales Support</option><option value="exim">Exim</option><option value="admin_invoice">Admin Invoice</option><option value="accounting">Accounting</option><option value="bod">BOD</option><option value="super_admin">Super Admin</option>
                       </select>
                     </td>
                     <td className="px-3 py-3"><span className={`rounded-full px-2 py-1 font-bold ${account.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>{account.is_active ? 'Aktif' : 'Dinonaktifkan'}</span></td>

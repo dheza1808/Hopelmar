@@ -26,6 +26,7 @@ export const roleNavItems: Record<
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
     { id: 'customers', label: 'Master Customer', icon: Users },
     { id: 'quotations', label: 'Quotation', icon: FileText },
+    { id: 'vendors', label: 'Data Agent', icon: ContactRound },
     { id: 'pnl-report', label: 'Report PNL', icon: BarChart3 },
   ],
 
@@ -66,6 +67,15 @@ export const roleNavItems: Record<
     { id: 'business-monitoring', label: 'Business Monitoring', icon: BarChart3 },
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
   ],
+
+  super_admin: [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'business-monitoring', label: 'Business Monitoring', icon: BarChart3 },
+    { id: 'job-history', label: 'Riwayat Job Order', icon: History },
+    { id: 'pnl-data', label: 'Data PNL', icon: BarChart3 },
+    { id: 'accounts', label: 'Manajemen Akun', icon: Users },
+    { id: 'activity-log', label: 'Log Aktivitas', icon: History },
+  ],
 };
 
 interface SidebarProps {
@@ -80,6 +90,7 @@ const roleLabels: Record<UserRole, string> = {
   admin_invoice: 'Admin Invoice',
   accounting: 'Accounting',
   bod: 'BOD',
+  super_admin: 'Super Admin',
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({

@@ -14,6 +14,7 @@ export const defaultRoutes: Record<UserRole, string> = {
   admin_invoice: '/admin-invoice',
   accounting: '/accounting',
   bod: '/bod',
+  super_admin: '/super-admin',
 };
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ allowedRoles }) => {

@@ -14,7 +14,8 @@ CREATE TYPE user_role AS ENUM (
   'exim',
   'admin_invoice',
   'accounting',
-  'bod'
+  'bod',
+  'super_admin'
 );
 
 CREATE TYPE job_status AS ENUM (
@@ -376,7 +377,7 @@ CREATE POLICY "Accounting can view costing"
     EXISTS (
       SELECT 1 FROM public.profiles 
       WHERE profiles.id = auth.uid() 
-      AND profiles.role::TEXT IN ('accounting', 'bod')
+      AND profiles.role::TEXT IN ('accounting', 'bod', 'super_admin')
     )
   );
 
@@ -386,7 +387,7 @@ CREATE POLICY "Finance roles can view invoices"
     EXISTS (
       SELECT 1 FROM public.profiles 
       WHERE profiles.id = auth.uid() 
-      AND profiles.role::TEXT IN ('admin_invoice', 'accounting', 'sales_marketing', 'bod')
+      AND profiles.role::TEXT IN ('admin_invoice', 'accounting', 'sales_marketing', 'bod', 'super_admin')
     )
   );
 
@@ -396,7 +397,7 @@ CREATE POLICY "Accounting and Sales can view PNL reports"
     EXISTS (
       SELECT 1 FROM public.profiles
       WHERE profiles.id = auth.uid()
-      AND profiles.role::TEXT IN ('accounting', 'sales_marketing')
+      AND profiles.role::TEXT IN ('accounting', 'sales_marketing', 'super_admin')
     )
   );
 

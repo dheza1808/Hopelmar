@@ -2,13 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { roleNavItems } from '../../components/layout/Sidebar';
 import { useAuth } from '../../context/AuthContext';
-<<<<<<< HEAD
-import { CustomerAccount, DebitNote, DebitNoteLineItem, Invoice, Job, JobCustomsDocumentEntry, JobDocumentType, JobStatus, JobWorkflowStage, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
-import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ChevronDown, ClipboardList, Clock3, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Plus, Printer, Search, Trash2, Truck, Users, Wallet, X } from 'lucide-react';
-=======
-import { CustomerAccount, DebitNoteLineItem, Invoice, Job, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
-import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ClipboardList, Clock3, CreditCard, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Printer, Search, Send, Trash2, Truck, Users, Wallet } from 'lucide-react';
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
+import { BankAccountKey, CustomerAccount, DebitNote, DebitNoteLineItem, Invoice, Job, JobCustomsDocumentEntry, JobDocumentType, JobStatus, JobWorkflowStage, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
+import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ChevronDown, ClipboardList, Clock3, CreditCard, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Plus, Printer, Search, Trash2, Truck, Users, Wallet, X } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { getQuotationRateColumns, getQuotationRateValues } from '../../lib/quotationRateColumns';
 import {
@@ -22,15 +17,12 @@ import {
   printSoaDocument,
 } from '../../lib/printDocument';
 import { downloadPettyCashExcel } from '../../lib/exportPettyCashExcel';
-<<<<<<< HEAD
 import { downloadExcel } from '../../lib/exportBusinessMonitoringExcel';
 import { getJobAdditionalCostHistory } from '../../lib/jobAdditionalCostHistory';
 import { getJobCustomsDocumentHistory } from '../../lib/jobCustomsDocumentHistory';
-=======
-import { buildBusinessMonitoringRows, BUSINESS_COST_COLUMNS, BUSINESS_INFO_COLUMNS, BUSINESS_RESULT_COLUMNS, getBusinessMonitoringCells, getBusinessMonitoringTotals } from '../../lib/businessMonitoring';
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
 import { clearLastSubmittedFormDraft } from '../../lib/formDrafts';
 import {
+  BANK_ACCOUNT_OPTIONS,
   PETTY_CASH_CATEGORIES,
   addDaysToIsoDate,
   buildCustomerSoaData,
@@ -42,6 +34,7 @@ import { CustomerLegalDocuments } from '../../components/shared/CustomerLegalDoc
 import { InvoiceEditor } from '../../components/shared/InvoiceEditor';
 import { Modal } from '../../components/shared/Modal';
 import { createDefaultQuotationRateSections, QuotationRateEditor } from '../../components/shared/QuotationRateEditor';
+import { BusinessMonitoringPage } from '../accounting/BusinessMonitoringPage';
 import { RolePageContent } from './RolePageContent';
 import type { RolePageViews } from './rolePageTypes';
 import type { WorkspaceNotification, WorkspaceSearchResult } from '../../components/layout/Navbar';
@@ -116,6 +109,7 @@ type QuotationFormState = {
   customerType: 'regular' | 'incidental';
   salesPic: string;
   rfqNo: string;
+  quotationNoMiddle: string;
   incoterm: string;
   serviceType: string;
   cargoDescription: string;
@@ -127,6 +121,27 @@ type QuotationFormState = {
   paymentTerms: string;
   notes: string;
   rateSections: QuotationRateSections;
+};
+const getNextQuotationSequence = (quotations: Quotation[]) => {
+  const highestSequence = quotations.reduce((highest, quotation) => {
+    const match = quotation.quotationNo.match(/(\d+)\s*$/);
+    if (!match) return highest;
+    const seq = Number(match[1]);
+    return Number.isInteger(seq) ? Math.max(highest, seq) : highest;
+  }, quotations.length);
+  return String(Math.max(highestSequence, quotations.length) + 1).padStart(4, '0');
+};
+const extractQuotationSequence = (quotationNo: string, fallback: string) => {
+  const match = quotationNo.match(/-(\d{4,})\s*$/);
+  return match ? match[1] : fallback;
+};
+const extractQuotationMiddle = (quotationNo: string) => {
+  const withoutPrefix = quotationNo.replace(/^QUO-HPL-?/i, '');
+  return withoutPrefix.replace(/-\d{4,}\s*$/, '').trim();
+};
+const formatQuotationNo = (middle: string, sequence: string) => {
+  const cleanMiddle = middle.trim().replace(/^-+|-+$/g, '');
+  return cleanMiddle ? `QUO-HPL-${cleanMiddle}-${sequence}` : `QUO-HPL-${sequence}`;
 };
 const QUOTATION_DRAFT_PREFIX = 'hopelmar.quotation-draft.';
 const quotationDraftKey = (userId: string) => `${QUOTATION_DRAFT_PREFIX}${userId}`;
@@ -181,7 +196,7 @@ const isQuotationRateSections = (value: unknown): value is QuotationRateSections
   && Array.isArray(value.oceanImportHandling)
   && value.oceanImportHandling.every(isQuotationRateLine)
 );
-const isQuotationFormState = (value: unknown): value is QuotationFormState => (
+const isQuotationFormState = (value: unknown): value is Partial<QuotationFormState> & Omit<QuotationFormState, 'quotationNoMiddle'> => (
   isRecord(value)
   && typeof value.customerId === 'string'
   && typeof value.manualCustomerName === 'string'
@@ -189,6 +204,7 @@ const isQuotationFormState = (value: unknown): value is QuotationFormState => (
   && (value.customerType === 'regular' || value.customerType === 'incidental')
   && typeof value.salesPic === 'string'
   && typeof value.rfqNo === 'string'
+  && (value.quotationNoMiddle === undefined || typeof value.quotationNoMiddle === 'string')
   && typeof value.incoterm === 'string'
   && typeof value.serviceType === 'string'
   && typeof value.cargoDescription === 'string'
@@ -208,6 +224,7 @@ const createQuotationFormState = (customers: CustomerAccount[]): QuotationFormSt
   customerType: 'regular',
   salesPic: '',
   rfqNo: '',
+  quotationNoMiddle: '',
   incoterm: '',
   serviceType: '',
   cargoDescription: '',
@@ -234,7 +251,10 @@ const restoreQuotationFormState = (
       console.error('The saved quotation draft has an invalid format.');
       return defaults;
     }
-    return parsedDraft;
+    return {
+      ...defaults,
+      ...parsedDraft,
+    };
   } catch (error) {
     console.error('Failed to restore the quotation draft.', error);
     return defaults;
@@ -361,12 +381,9 @@ const roleTitles = {
   sales_support: 'Sales Support',
   exim: 'Exim',
   admin_invoice: 'Admin Invoice',
-<<<<<<< HEAD
   accounting: 'Accounting',
   bod: 'BOD',
-=======
   super_admin: 'Super Admin',
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
 } as const;
 
 const quotationStageLabels: Record<Quotation['workflowStage'], string> = {
@@ -673,10 +690,6 @@ export const WorkflowWorkspace: React.FC = () => {
     addDocument,
     updateDocumentStatus,
   } = useAuth();
-  const businessMonitoringRows = useMemo(
-    () => buildBusinessMonitoringRows(jobs, invoices, vendorBills, debitNotes),
-    [debitNotes, invoices, jobs, vendorBills],
-  );
   const [activeTab, setActiveTab] = useState(() => {
     if (!user?.id || !userRole) return 'dashboard';
     try {
@@ -690,9 +703,6 @@ export const WorkflowWorkspace: React.FC = () => {
   const [actionError, setActionError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [formError, setFormError] = useState('');
-  const [businessExporting, setBusinessExporting] = useState(false);
-  const [businessExportError, setBusinessExportError] = useState('');
-  const [businessMonitoringFocus, setBusinessMonitoringFocus] = useState('');
   const [jobHistorySearch, setJobHistorySearch] = useState('');
   const [jobHistoryStage, setJobHistoryStage] = useState<JobWorkflowStage | 'all'>('all');
   const [jobHistoryQuickFilter, setJobHistoryQuickFilter] = useState<'all' | 'in-progress' | 'follow-up' | 'done'>('all');
@@ -719,11 +729,22 @@ export const WorkflowWorkspace: React.FC = () => {
   const [supportJobSort, setSupportJobSort] = useState<'month-desc' | 'month-asc' | 'jobno-asc' | 'jobno-desc'>('month-desc');
   const [supportJobStageFilter, setSupportJobStageFilter] = useState<JobWorkflowStage | 'all'>('all');
   const [supportJobModeFilter, setSupportJobModeFilter] = useState<'all' | 'sea' | 'air'>('all');
-  const [supportJobTypeFilter, setSupportJobTypeFilter] = useState<'all' | 'Export' | 'Import'>('all');
+  const [supportJobTypeFilter, setSupportJobTypeFilter] = useState<'all' | 'Export' | 'Import' | 'Domestic'>('all');
   const [supportJobPage, setSupportJobPage] = useState(1);
   const [readyQuotationPage, setReadyQuotationPage] = useState(1);
   const [additionalCostHistoryPage, setAdditionalCostHistoryPage] = useState(1);
+  const [costHistorySearch, setCostHistorySearch] = useState('');
+  const [costHistoryCustomerFilter, setCostHistoryCustomerFilter] = useState('all');
+  const [costHistoryActorFilter, setCostHistoryActorFilter] = useState('all');
+  const [costHistoryMonthFilter, setCostHistoryMonthFilter] = useState('all');
+  const [costHistorySort, setCostHistorySort] = useState<'jobno-asc' | 'jobno-desc' | 'total-desc' | 'total-asc' | 'latest'>('jobno-asc');
   const [vendorPage, setVendorPage] = useState(1);
+  const [vendorSearch, setVendorSearch] = useState('');
+  const [vendorCountryFilter, setVendorCountryFilter] = useState('all');
+  const [vendorTypeFilter, setVendorTypeFilter] = useState<'all' | 'Agent' | 'Carrier' | 'Trucker' | 'Customs Broker'>('all');
+  const [vendorPicFilter, setVendorPicFilter] = useState('all');
+  const [vendorContactFilter, setVendorContactFilter] = useState<'all' | 'complete' | 'has_email' | 'has_phone'>('all');
+  const [vendorSort, setVendorSort] = useState<'name-asc' | 'name-desc' | 'country-asc' | 'pic-asc'>('name-asc');
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerLegalFilter, setCustomerLegalFilter] = useState<'all' | 'verified' | 'unverified'>('all');
   const [customerDocumentCounts, setCustomerDocumentCounts] = useState<Record<string, number>>({});
@@ -994,6 +1015,7 @@ export const WorkflowWorkspace: React.FC = () => {
     awbNo: string;
     pengajuanNo: string;
     shipmentHeader: string;
+    bankAccountKey: BankAccountKey;
     stampFee: boolean;
     items: DebitNoteLineItem[];
   }>({
@@ -1003,6 +1025,7 @@ export const WorkflowWorkspace: React.FC = () => {
     awbNo: '',
     pengajuanNo: '',
     shipmentHeader: '',
+    bankAccountKey: 'mandiri_idr',
     stampFee: false,
     items: [{ description: '', unitPrice: 0, quantity: 1, amount: 0 }],
   });
@@ -1054,23 +1077,6 @@ export const WorkflowWorkspace: React.FC = () => {
   }, [user?.id]);
 
   const role = userRole;
-  useEffect(() => {
-    if (role !== 'super_admin') return;
-    if (activeTab !== 'business-monitoring') {
-      if (businessMonitoringFocus) setBusinessMonitoringFocus('');
-      return;
-    }
-    if (!businessMonitoringFocus) return;
-    const frame = window.requestAnimationFrame(() => {
-      document.getElementById(`business-column-${businessMonitoringFocus}`)?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'nearest',
-        inline: 'center',
-      });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [activeTab, businessMonitoringFocus, role]);
-
   const workspaceNotifications = useMemo<WorkspaceNotification[]>(() => {
     const items: WorkspaceNotification[] = [];
     const push = (id: string, title: string, message: string, tab: string) => {
@@ -1116,11 +1122,7 @@ export const WorkflowWorkspace: React.FC = () => {
     if (role === 'admin_invoice') {
       invoices.filter((item) => item.outstandingBalance > 0
         && (item.status === 'unpaid' || item.status === 'partial' || item.status === 'overdue')).forEach((item) => {
-<<<<<<< HEAD
-        push(`invoice-${item.id}-${item.status}`, 'Invoice belum lunas', `${item.invoiceNo} · ${item.customerName} · Sisa ${currency(item.outstandingBalance)}.`, role === 'admin_invoice' ? 'soa' : 'business-monitoring');
-=======
         push(`invoice-${item.id}-${item.status}`, 'Invoice belum lunas', `${item.invoiceNo} · ${item.customerName} · Sisa ${currency(item.outstandingBalance)}.`, 'soa');
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
       });
     }
 
@@ -1167,10 +1169,15 @@ export const WorkflowWorkspace: React.FC = () => {
 
   const roleTitle = roleTitles[role];
   const activeLabel = roleNavItems[role].find((item) => item.id === activeTab)?.label || roleTitle;
-  const openBusinessMonitoring = (focusColumn = 'A') => {
-    setBusinessMonitoringFocus(focusColumn);
-    setActiveTab('business-monitoring');
-  };
+  const getEstimatedBusinessGrossProfit = () => jobs.reduce((margin, job) => {
+    const revenue = job.sellingPrice + job.additionalCost + debitNotes
+      .filter((note) => note.jobNumber === job.jobNo)
+      .reduce((total, note) => total + note.amount, 0);
+    const vendorCost = vendorBills
+      .filter((bill) => bill.jobNumber === job.jobNo)
+      .reduce((total, bill) => total + bill.amount, 0);
+    return margin + revenue - (vendorCost || job.costingTotal);
+  }, 0);
 
   const runAction = (action: () => void): boolean => {
     setActionError('');
@@ -1244,6 +1251,17 @@ export const WorkflowWorkspace: React.FC = () => {
       setFormError('Pilih Sales PIC untuk quotation.');
       return;
     }
+    const cleanMiddle = quotationForm.quotationNoMiddle.trim().replace(/^-+|-+$/g, '');
+    if (!cleanMiddle) {
+      setFormError('Bagian tengah Nomor Quotation wajib diisi.');
+      return;
+    }
+    const editingQuotation = quotations.find((quotation) => quotation.id === editingQuotationId);
+    const nextSequence = getNextQuotationSequence(quotations);
+    const activeSequence = editingQuotation
+      ? extractQuotationSequence(editingQuotation.quotationNo, nextSequence)
+      : nextSequence;
+    const generatedQuotationNo = formatQuotationNo(cleanMiddle, activeSequence);
     const rateLines = [
       ...quotationForm.rateSections.oceanFreight.map((line) => ({ line, section: 'oceanFreight' as const })),
       ...quotationForm.rateSections.exw.map((line) => ({ line, section: 'exw' as const })),
@@ -1286,6 +1304,7 @@ export const WorkflowWorkspace: React.FC = () => {
         return;
       }
       const saved = runAction(() => updateQuotationDetails(editingQuotationId, {
+        quotationNo: generatedQuotationNo,
         customerId: customer.id,
         customerName: customer.companyName,
         customerType: quotationForm.customerType,
@@ -1346,7 +1365,7 @@ export const WorkflowWorkspace: React.FC = () => {
       }
 
       addQuotation({
-        quotationNo: `QUO-HPL-${new Date().getFullYear()}-${String(quotations.length + 1).padStart(4, '0')}`,
+        quotationNo: generatedQuotationNo,
         customerId,
         customerName,
         customerType: isManualCustomer ? 'incidental' : quotationForm.customerType,
@@ -1376,6 +1395,7 @@ export const WorkflowWorkspace: React.FC = () => {
         manualCustomerName: '',
         manualCustomerAddress: '',
         rfqNo: '',
+        quotationNoMiddle: '',
         incoterm: '',
         serviceType: '',
         cargoDescription: '',
@@ -1415,6 +1435,7 @@ export const WorkflowWorkspace: React.FC = () => {
       customerType: quotation.customerType,
       salesPic: quotation.salesPic || '',
       rfqNo: quotation.rfqNo || '',
+      quotationNoMiddle: extractQuotationMiddle(quotation.quotationNo || ''),
       incoterm: quotation.incoterm || '',
       serviceType: quotation.serviceType,
       cargoDescription: quotation.cargoDescription,
@@ -1680,6 +1701,7 @@ export const WorkflowWorkspace: React.FC = () => {
       awbNo: debitNoteForm.awbNo,
       pengajuanNo: debitNoteForm.pengajuanNo,
       shipmentHeader: debitNoteForm.shipmentHeader,
+      bankAccountKey: debitNoteForm.bankAccountKey,
       stampFee: stampAmount,
       items: validItems,
     }))) {
@@ -1690,6 +1712,7 @@ export const WorkflowWorkspace: React.FC = () => {
         awbNo: '',
         pengajuanNo: '',
         shipmentHeader: '',
+        bankAccountKey: 'mandiri_idr',
         stampFee: false,
         items: [{ description: '', unitPrice: 0, quantity: 1, amount: 0 }],
       });
@@ -1715,8 +1738,11 @@ export const WorkflowWorkspace: React.FC = () => {
       ? quotationForm.manualCustomerAddress
       : selectedQuotationCustomer?.address;
     const editingQuotation = quotations.find((quotation) => quotation.id === editingQuotationId);
-    const quotationNoPreview = editingQuotation?.quotationNo
-      || `QUO-HPL-${new Date().getFullYear()}-${String(quotations.length + 1).padStart(4, '0')}`;
+    const nextSequence = getNextQuotationSequence(quotations);
+    const activeSequence = editingQuotation
+      ? extractQuotationSequence(editingQuotation.quotationNo, nextSequence)
+      : nextSequence;
+    const quotationNoPreview = formatQuotationNo(quotationForm.quotationNoMiddle, activeSequence);
     const issueDate = editingQuotation?.issuedAt
       ? new Date(editingQuotation.issuedAt).toLocaleDateString('id-ID')
       : new Date().toLocaleDateString('id-ID');
@@ -1730,10 +1756,30 @@ export const WorkflowWorkspace: React.FC = () => {
               <p className="text-sm font-black text-blue-800">PT Hopelmar International</p>
               <p className="mt-1 text-xs text-slate-500">Freight Forwarding &amp; Logistics</p>
             </div>
-            <div className="min-w-[220px] flex-1 text-right">
+            <div className="min-w-[260px] flex-1 text-right">
               <h3 className="text-2xl font-black text-slate-800">QUOTATION</h3>
-              <p className="mt-2 text-xs text-slate-500">Quotation No.: <strong className="text-slate-800">{quotationNoPreview}</strong></p>
-              <p className="mt-1 text-xs text-slate-500">Date: <strong className="text-slate-800">{issueDate}</strong></p>
+              <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5 text-xs">
+                <span className="text-slate-500">Quotation No.:</span>
+                <div className="inline-flex items-center overflow-hidden rounded-lg border border-slate-300 bg-white">
+                  <span className="border-r border-slate-200 bg-slate-100 px-2.5 py-1.5 font-bold text-slate-600" title="Prefix otomatis (terkunci)">
+                    QUO-HPL-
+                  </span>
+                  <input
+                    required
+                    type="text"
+                    aria-label="Bagian tengah Nomor Quotation"
+                    value={quotationForm.quotationNoMiddle}
+                    onChange={(event) => setQuotationForm({ ...quotationForm, quotationNoMiddle: event.target.value })}
+                    placeholder="Isi kode / layanan / tahun"
+                    className="w-44 px-2.5 py-1.5 text-center text-xs font-bold text-slate-800 focus:outline-none"
+                  />
+                  <span className="border-l border-slate-200 bg-slate-100 px-2.5 py-1.5 font-bold text-slate-600" title="Nomor urut otomatis dari sistem (terkunci)">
+                    -{activeSequence}
+                  </span>
+                </div>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">Preview: <strong className="text-slate-800">{quotationNoPreview}</strong></p>
+              <p className="mt-1.5 text-xs text-slate-500">Date: <strong className="text-slate-800">{issueDate}</strong></p>
               <label className="mt-1 flex items-center justify-end gap-2 text-xs text-slate-500">
                 Valid Through
                 <input required type="date" value={quotationForm.validUntil} onChange={(event) => setQuotationForm({ ...quotationForm, validUntil: event.target.value })} className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-800" />
@@ -1831,15 +1877,18 @@ export const WorkflowWorkspace: React.FC = () => {
                   Incoterm
                   <select required value={quotationForm.incoterm} onChange={(event) => setQuotationForm({ ...quotationForm, incoterm: event.target.value })} className="w-full rounded border border-slate-300 px-3 py-2 text-sm">
                     <option value="">Pilih Incoterm</option>
+                    {quotationForm.incoterm && !incotermOptions.includes(quotationForm.incoterm) && (
+                      <option value={quotationForm.incoterm}>{quotationForm.incoterm}</option>
+                    )}
                     {incotermOptions.map((term) => <option key={term} value={term}>{term}</option>)}
                   </select>
                 </label>
                 <label className="space-y-1 text-xs font-semibold text-slate-600">
-                  Estimasi biaya internal (Rp)
+                  Estimasi Modal / Cost (Rp)
                   <input required min="0" type="number" value={quotationForm.totalCostEst} onChange={(event) => setQuotationForm({ ...quotationForm, totalCostEst: Number(event.target.value) })} className="w-full rounded border border-slate-300 px-3 py-2 text-sm" />
                 </label>
                 <label className="space-y-1 text-xs font-semibold text-slate-600">
-                  Estimasi selling untuk workflow (Rp)
+                  Harga Jual / Selling (Rp)
                   <input required min="1" type="number" value={quotationForm.totalSellingEst || ''} onChange={(event) => setQuotationForm({ ...quotationForm, totalSellingEst: Number(event.target.value) })} className="w-full rounded border border-slate-300 px-3 py-2 text-sm" />
                 </label>
               </div>
@@ -1858,7 +1907,7 @@ export const WorkflowWorkspace: React.FC = () => {
           <div className="space-y-2">
             <div>
               <h4 className="text-sm font-bold text-slate-800">Rincian tarif</h4>
-              <p className="text-[11px] text-slate-500">Isi mata uang dan tarif sesuai ukuran/jenis pengiriman. Estimasi selling internal di atas dipakai untuk alur Job Order dan invoice, bukan dicetak sebagai total tarif.</p>
+              <p className="text-[11px] text-slate-500">Isi mata uang dan tarif sesuai ukuran/jenis pengiriman. Selling Cost internal di atas dipakai untuk alur Job Order dan invoice, bukan dicetak sebagai total tarif.</p>
             </div>
             <QuotationRateEditor
               value={quotationForm.rateSections}
@@ -1921,7 +1970,7 @@ export const WorkflowWorkspace: React.FC = () => {
                     {quotation.workflowStage !== 'draft' && quotationStageLabels[quotation.workflowStage]}
                     <span>{quotation.workflowStage !== 'draft' && '· '}Revisi {quotation.revisionNumber}</span>
                   </p>
-                  <p className="mt-1 text-xs font-semibold text-slate-700">{currency(quotation.totalSellingEst)}</p>
+                  <p className="mt-1 text-xs font-semibold text-slate-700">Selling Cost: {currency(quotation.totalSellingEst)}</p>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     {quotation.workflowStage !== 'job_created' && (
                       <button
@@ -1985,7 +2034,7 @@ export const WorkflowWorkspace: React.FC = () => {
                     </select>
                     <input aria-label="Jenis layanan revisi" required value={revision.serviceType} onChange={(event) => setRevision({ ...revision, serviceType: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     <input aria-label="Deskripsi barang revisi" required value={revision.cargoDescription} onChange={(event) => setRevision({ ...revision, cargoDescription: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                    <input aria-label="Harga penawaran revisi untuk workflow" required min="1" type="number" value={revision.totalSellingEst} onChange={(event) => setRevision({ ...revision, totalSellingEst: Number(event.target.value) })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                    <input aria-label="Selling Cost revisi (Rp)" required min="1" type="number" value={revision.totalSellingEst} onChange={(event) => setRevision({ ...revision, totalSellingEst: Number(event.target.value) })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     <input aria-label="Estimasi biaya revisi" required min="0" type="number" value={revision.totalCostEst} onChange={(event) => setRevision({ ...revision, totalCostEst: Number(event.target.value) })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     <input aria-label="Berlaku sampai revisi" required type="date" value={revision.validUntil} onChange={(event) => setRevision({ ...revision, validUntil: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                   </div>
@@ -2033,13 +2082,67 @@ export const WorkflowWorkspace: React.FC = () => {
           job,
           entries,
           total: entries.reduce((sum, entry) => sum + entry.amount, 0),
+          latestAt: entries.reduce((latest, entry) => {
+            const ts = new Date(entry.createdAt).getTime();
+            return Number.isFinite(ts) ? Math.max(latest, ts) : latest;
+          }, 0),
         };
       })
-      .filter((group) => group.entries.length > 0)
-      .sort((left, right) => left.job.jobNo.localeCompare(right.job.jobNo, 'id'));
-    const costHistoryPageCount = Math.max(1, Math.ceil(additionalCostHistoryGroups.length / WORKSPACE_LIST_PAGE_SIZE));
+      .filter((group) => group.entries.length > 0);
+    const costHistoryCustomers = Array.from(
+      new Set(additionalCostHistoryGroups.map((group) => group.job.customerName).filter(Boolean)),
+    ).sort((left, right) => left.localeCompare(right, 'id'));
+    const costHistoryActors = Array.from(
+      new Set(additionalCostHistoryGroups.flatMap((group) => group.entries.map((entry) => entry.actorName).filter(Boolean))),
+    ).sort((left, right) => left.localeCompare(right, 'id'));
+    const costHistoryPeriods = Array.from(
+      new Set(
+        additionalCostHistoryGroups.flatMap((group) =>
+          group.entries
+            .map((entry) => parseReportDate(entry.createdAt) || parseReportDate(group.job.date))
+            .filter((date): date is Date => Boolean(date))
+            .map((date) => reportPeriodForDate(date)),
+        ),
+      ),
+    ).sort((left, right) => right.localeCompare(left));
+    const normalizedCostHistorySearch = costHistorySearch.trim().toLowerCase();
+    const filteredCostHistoryGroups = additionalCostHistoryGroups
+      .filter((group) => {
+        const matchesCustomer = costHistoryCustomerFilter === 'all'
+          || group.job.customerName === costHistoryCustomerFilter;
+        const matchesActor = costHistoryActorFilter === 'all'
+          || group.entries.some((entry) => entry.actorName === costHistoryActorFilter);
+        const matchesMonth = costHistoryMonthFilter === 'all'
+          || group.entries.some((entry) => {
+            const parsed = parseReportDate(entry.createdAt) || parseReportDate(group.job.date);
+            return parsed ? reportPeriodForDate(parsed) === costHistoryMonthFilter : false;
+          });
+        const matchesSearch = !normalizedCostHistorySearch || [
+          group.job.jobNo,
+          group.job.customerName,
+          group.job.origin,
+          group.job.destination,
+          ...group.entries.flatMap((entry) => [entry.description || '', entry.actorName || '']),
+        ].some((value) => value.toLowerCase().includes(normalizedCostHistorySearch));
+        return matchesCustomer && matchesActor && matchesMonth && matchesSearch;
+      })
+      .sort((left, right) => {
+        if (costHistorySort === 'jobno-desc') return right.job.jobNo.localeCompare(left.job.jobNo, 'id');
+        if (costHistorySort === 'total-desc') return right.total - left.total;
+        if (costHistorySort === 'total-asc') return left.total - right.total;
+        if (costHistorySort === 'latest') return right.latestAt - left.latestAt;
+        return left.job.jobNo.localeCompare(right.job.jobNo, 'id');
+      });
+    const hasActiveCostHistoryFilters = Boolean(
+      costHistorySearch
+      || costHistoryCustomerFilter !== 'all'
+      || costHistoryActorFilter !== 'all'
+      || costHistoryMonthFilter !== 'all'
+      || costHistorySort !== 'jobno-asc',
+    );
+    const costHistoryPageCount = Math.max(1, Math.ceil(filteredCostHistoryGroups.length / WORKSPACE_LIST_PAGE_SIZE));
     const currentCostHistoryPage = Math.min(additionalCostHistoryPage, costHistoryPageCount);
-    const pagedCostHistoryGroups = additionalCostHistoryGroups.slice(
+    const pagedCostHistoryGroups = filteredCostHistoryGroups.slice(
       (currentCostHistoryPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
       currentCostHistoryPage * WORKSPACE_LIST_PAGE_SIZE,
     );
@@ -2062,7 +2165,9 @@ export const WorkflowWorkspace: React.FC = () => {
           || (supportJobModeFilter === 'sea'
             ? job.mode.toLowerCase().includes('sea')
             : job.mode.toLowerCase().includes('air'));
-        const matchesType = supportJobTypeFilter === 'all' || job.shipmentType === supportJobTypeFilter;
+        const matchesType = supportJobTypeFilter === 'all'
+          || job.shipmentType === supportJobTypeFilter
+          || (supportJobTypeFilter === 'Domestic' && job.serviceType.toLowerCase().includes('domest'));
         const matchesSearch = !supportSearchTerm || [
           job.jobNo,
           job.customerName,
@@ -2115,7 +2220,7 @@ export const WorkflowWorkspace: React.FC = () => {
                   <div className="min-w-[240px] flex-1">
                     <p className="text-sm font-bold text-slate-900">{quotation.quotationNo} · {quotation.customerName}</p>
                     <p className="mt-1 text-xs text-slate-600">{quotation.serviceType} · {quotation.origin} → {quotation.destination}</p>
-                    <p className="mt-1 text-xs text-slate-600">Biaya auto-fill: <strong>{currency(quotation.totalCostEst)}</strong> · Harga: <strong>{currency(quotation.totalSellingEst)}</strong></p>
+                    <p className="mt-1 text-xs text-slate-600">Biaya auto-fill: <strong>{currency(quotation.totalCostEst)}</strong> · Selling Cost: <strong>{currency(quotation.totalSellingEst)}</strong></p>
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       {customer?.npwpVerified ? (
                         <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">Legalitas OK</span>
@@ -2321,8 +2426,84 @@ export const WorkflowWorkspace: React.FC = () => {
           title="Riwayat biaya tambahan"
           subtitle="Setiap biaya dicatat terpisah dan dikelompokkan berdasarkan nomor Job."
         >
-          {additionalCostHistoryGroups.length === 0 ? (
-            <EmptyState>Belum ada riwayat biaya tambahan.</EmptyState>
+          <div className="mb-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+            <label className="relative xl:col-span-2">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={costHistorySearch}
+                onChange={(event) => { setCostHistorySearch(event.target.value); setAdditionalCostHistoryPage(1); }}
+                placeholder="Cari Job No, customer, deskripsi biaya, atau PIC..."
+                className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-xs"
+              />
+            </label>
+            <select
+              aria-label="Filter customer riwayat biaya"
+              value={costHistoryCustomerFilter}
+              onChange={(event) => { setCostHistoryCustomerFilter(event.target.value); setAdditionalCostHistoryPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="all">Semua Customer</option>
+              {costHistoryCustomers.map((customerName) => (
+                <option key={customerName} value={customerName}>{customerName}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter pencatat riwayat biaya"
+              value={costHistoryActorFilter}
+              onChange={(event) => { setCostHistoryActorFilter(event.target.value); setAdditionalCostHistoryPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="all">Semua Pencatat</option>
+              {costHistoryActors.map((actorName) => (
+                <option key={actorName} value={actorName}>{actorName}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter bulan riwayat biaya"
+              value={costHistoryMonthFilter}
+              onChange={(event) => { setCostHistoryMonthFilter(event.target.value); setAdditionalCostHistoryPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="all">Semua Bulan</option>
+              {costHistoryPeriods.map((period) => (
+                <option key={period} value={period}>{formatReportPeriod(period)}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Urutkan riwayat biaya"
+              value={costHistorySort}
+              onChange={(event) => { setCostHistorySort(event.target.value as 'jobno-asc' | 'jobno-desc' | 'total-desc' | 'total-asc' | 'latest'); setAdditionalCostHistoryPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="jobno-asc">Urut: Job No A–Z</option>
+              <option value="jobno-desc">Urut: Job No Z–A</option>
+              <option value="total-desc">Urut: Total Tertinggi</option>
+              <option value="total-asc">Urut: Total Terendah</option>
+              <option value="latest">Urut: Terbaru</option>
+            </select>
+          </div>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span>Menampilkan <strong>{filteredCostHistoryGroups.length}</strong> dari <strong>{additionalCostHistoryGroups.length}</strong> Job dengan riwayat biaya</span>
+            {hasActiveCostHistoryFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCostHistorySearch('');
+                  setCostHistoryCustomerFilter('all');
+                  setCostHistoryActorFilter('all');
+                  setCostHistoryMonthFilter('all');
+                  setCostHistorySort('jobno-asc');
+                  setAdditionalCostHistoryPage(1);
+                }}
+                className="font-bold text-red-700 hover:underline"
+              >
+                Reset semua filter
+              </button>
+            )}
+          </div>
+          {filteredCostHistoryGroups.length === 0 ? (
+            <EmptyState>{additionalCostHistoryGroups.length === 0 ? 'Belum ada riwayat biaya tambahan.' : 'Tidak ada riwayat biaya tambahan yang cocok dengan filter.'}</EmptyState>
           ) : (
             <div className="space-y-3">
               {pagedCostHistoryGroups.map(({ job, entries, total }) => (
@@ -2354,7 +2535,7 @@ export const WorkflowWorkspace: React.FC = () => {
           <PaginationControls
             page={currentCostHistoryPage}
             pageCount={costHistoryPageCount}
-            totalItems={additionalCostHistoryGroups.length}
+            totalItems={filteredCostHistoryGroups.length}
             pageSize={WORKSPACE_LIST_PAGE_SIZE}
             itemLabel="Job dengan riwayat biaya"
             onPageChange={setAdditionalCostHistoryPage}
@@ -2419,12 +2600,13 @@ export const WorkflowWorkspace: React.FC = () => {
               <select
                 aria-label="Filter tipe shipment"
                 value={supportJobTypeFilter}
-                onChange={(event) => { setSupportJobTypeFilter(event.target.value as 'all' | 'Export' | 'Import'); setSupportJobPage(1); }}
+                onChange={(event) => { setSupportJobTypeFilter(event.target.value as 'all' | 'Export' | 'Import' | 'Domestic'); setSupportJobPage(1); }}
                 className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700"
               >
-                <option value="all">Export / Import</option>
-                <option value="Export">Export</option>
-                <option value="Import">Import</option>
+                <option value="all">Impor / Ekspor / Domestik</option>
+                <option value="Import">Impor</option>
+                <option value="Export">Ekspor</option>
+                <option value="Domestic">Domestik</option>
               </select>
             </div>
           </div>
@@ -2960,22 +3142,14 @@ export const WorkflowWorkspace: React.FC = () => {
         }
         case 'super_admin': {
           const unpaidInvoices = invoices.filter((item) => item.outstandingBalance > 0);
-          const currentMargin = businessMonitoringRows.reduce(
-            (sum, row) => sum + getBusinessMonitoringTotals(row).grossProfit,
-            0,
-          );
+          const currentMargin = getEstimatedBusinessGrossProfit();
           return [
-<<<<<<< HEAD
             { label: 'Business Monitoring', value: jobs.length, tab: 'business-monitoring', caption: 'Rekap shipment dan keuangan', detail: 'Buka Business Monitoring', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
+            { label: 'Invoice belum lunas', value: unpaidInvoices.length, tab: 'business-monitoring', caption: 'Invoice masih memiliki saldo', detail: 'Ringkasan status pembayaran', icon: CreditCard, tone: 'bg-amber-50 text-amber-600' },
             { label: 'Riwayat Job Order', value: jobs.length, tab: 'job-history', caption: 'Job Order tercatat', detail: 'Lihat riwayat job', icon: BriefcaseBusiness, tone: 'bg-blue-50 text-blue-600' },
             { label: 'Data PNL', value: pnlReports.length, tab: 'pnl-data', caption: 'Laporan tersedia', detail: 'Buka data PNL', icon: BarChart3, tone: 'bg-blue-50 text-blue-600' },
-            { label: 'Belum rekonsiliasi', value: vendorBills.filter((item) => !item.reconciled).length, tab: 'pnl-data', caption: 'Tagihan perlu diperiksa', detail: 'Buka rekonsiliasi', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
-=======
-          { label: 'Invoice belum lunas', value: unpaidInvoices.length, tab: 'business-monitoring', caption: 'Invoice masih memiliki saldo', detail: 'Ringkasan status pembayaran', icon: CreditCard, tone: 'bg-amber-50 text-amber-600' },
-          { label: 'Data PNL', value: pnlReports.length, tab: 'business-monitoring', caption: 'Laporan tersedia', detail: 'Jumlah laporan tersimpan', icon: BarChart3, tone: 'bg-blue-50 text-blue-600' },
-          { label: 'Belum rekonsiliasi', value: vendorBills.filter((item) => !item.reconciled).length, tab: 'business-monitoring', caption: 'Tagihan vendor perlu diperiksa', detail: 'Ringkasan tagihan vendor', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
-          { label: 'Laba Kotor (GP)', value: currency(currentMargin), tab: 'business-monitoring', focusColumn: 'AS', caption: 'Estimasi laba kotor pekerjaan', detail: 'Lihat total GP per job', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
+            { label: 'Belum rekonsiliasi', value: vendorBills.filter((item) => !item.reconciled).length, tab: 'business-monitoring', caption: 'Tagihan vendor perlu diperiksa', detail: 'Ringkasan tagihan vendor', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
+            { label: 'Laba Kotor (GP)', value: currency(currentMargin), tab: 'business-monitoring', focusColumn: 'AS', caption: 'Estimasi laba kotor pekerjaan', detail: 'Lihat total GP per job', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
           ];
         }
         default:
@@ -3100,6 +3274,25 @@ export const WorkflowWorkspace: React.FC = () => {
                 tab: 'pnl-data',
               })),
           ].slice(0, 3);
+        case 'super_admin':
+          return [
+            ...invoices
+              .filter((item) => item.outstandingBalance > 0)
+              .map((item) => ({
+                id: `super-admin-invoice-${item.id}`,
+                title: `${item.invoiceNo} · ${item.customerName}`,
+                description: `Sisa tagihan ${currency(item.outstandingBalance)}`,
+                tab: 'business-monitoring',
+              })),
+            ...vendorBills
+              .filter((item) => !item.reconciled)
+              .map((item) => ({
+                id: `super-admin-vendor-${item.id}`,
+                title: `${item.vendorName} · ${item.jobNumber}`,
+                description: `${item.invoiceNumber} · ${currency(item.amount)}`,
+                tab: 'business-monitoring',
+              })),
+          ].slice(0, 3);
         default:
           return [];
       }
@@ -3153,8 +3346,8 @@ export const WorkflowWorkspace: React.FC = () => {
           </div>
         </section>
         <section className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-4" aria-label="Ringkasan dashboard">
-          {stats.map(({ label, value, tab, caption, detail, icon: Icon, tone, focusColumn }) => {
-            const canOpen = role !== 'super_admin' || Boolean(focusColumn);
+          {stats.map(({ label, value, tab, caption, detail, icon: Icon, tone }) => {
+            const canOpen = true;
             return (
             <button
               key={label}
@@ -3174,8 +3367,7 @@ export const WorkflowWorkspace: React.FC = () => {
                   setInvoiceCustomerFilter('all');
                   setInvoiceSearch('');
                 }
-                if (role === 'super_admin') openBusinessMonitoring(focusColumn || 'A');
-                else setActiveTab(tab);
+                setActiveTab(tab);
               }}
               aria-label={`${label}: ${value}${canOpen ? `. Buka ${detail}` : ''}`}
               className={`group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
@@ -3214,7 +3406,7 @@ export const WorkflowWorkspace: React.FC = () => {
             </div>
             <div className="space-y-2">
               {chartItems.map((item) => {
-                const canOpen = role !== 'super_admin' || Boolean(item.focusColumn);
+                const canOpen = true;
                 return (
                 <button
                   key={item.label}
@@ -3222,8 +3414,7 @@ export const WorkflowWorkspace: React.FC = () => {
                   disabled={!canOpen}
                   onClick={() => {
                     if (!canOpen) return;
-                    if (role === 'super_admin') openBusinessMonitoring(item.focusColumn || 'A');
-                    else setActiveTab(item.tab);
+                    setActiveTab(item.tab);
                   }}
                   className={`group w-full rounded-xl p-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
                     canOpen ? 'transition-colors hover:bg-white hover:shadow-sm' : 'cursor-default'
@@ -3261,19 +3452,15 @@ export const WorkflowWorkspace: React.FC = () => {
                   <button
                     key={item.id}
                     type="button"
-                    disabled={role === 'super_admin'}
                     onClick={() => {
-                      if (role === 'super_admin') return;
                       if (role === 'admin_invoice') setInvoiceStatusFilter('unpaid');
                       setActiveTab(item.tab);
                     }}
-                    className={`group flex w-full items-center gap-3 rounded-xl bg-white/80 px-3 py-3 text-left shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
-                      role === 'super_admin' ? 'cursor-default' : 'transition-all hover:translate-x-0.5 hover:bg-white hover:shadow'
-                    }`}
-                    aria-label={`${item.title}. ${item.description}${role === 'super_admin' ? '' : '. Buka halaman terkait'}`}
+                    className="group flex w-full items-center gap-3 rounded-xl bg-white/80 px-3 py-3 text-left shadow-sm transition-all hover:translate-x-0.5 hover:bg-white hover:shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                    aria-label={`${item.title}. ${item.description}. Buka halaman terkait`}
                   >
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
-                      {role === 'super_admin' ? <Clock3 className="h-4 w-4" /> : <ArrowUpRight className="h-4 w-4" />}
+                      <ArrowUpRight className="h-4 w-4" />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-xs font-semibold text-slate-800">{item.title}</span>
@@ -3467,59 +3654,209 @@ export const WorkflowWorkspace: React.FC = () => {
   };
 
   const renderVendors = () => {
-    const vendorPageCount = Math.max(1, Math.ceil(vendors.length / WORKSPACE_LIST_PAGE_SIZE));
+    const canManageVendors = user?.role === 'sales_support';
+    const vendorCountries = Array.from(
+      new Set(vendors.map((vendor) => (vendor.country || '').trim()).filter(Boolean)),
+    ).sort((left, right) => left.localeCompare(right, 'id'));
+    const vendorPics = Array.from(
+      new Set(vendors.map((vendor) => (vendor.picName || '').trim()).filter(Boolean)),
+    ).sort((left, right) => left.localeCompare(right, 'id'));
+    const normalizedVendorSearch = vendorSearch.trim().toLowerCase();
+    const filteredVendors = vendors
+      .filter((vendor) => {
+        const matchesCountry = vendorCountryFilter === 'all'
+          || (vendor.country || '').trim().toLowerCase() === vendorCountryFilter.toLowerCase();
+        const matchesType = vendorTypeFilter === 'all'
+          || (vendor.type || 'Agent') === vendorTypeFilter;
+        const matchesPic = vendorPicFilter === 'all'
+          || (vendor.picName || '').trim().toLowerCase() === vendorPicFilter.toLowerCase();
+        const hasEmail = Boolean((vendor.email || '').trim());
+        const hasPhone = Boolean((vendor.phone || vendor.contact || '').trim());
+        const matchesContact = vendorContactFilter === 'all'
+          || (vendorContactFilter === 'complete' && hasEmail && hasPhone)
+          || (vendorContactFilter === 'has_email' && hasEmail)
+          || (vendorContactFilter === 'has_phone' && hasPhone);
+        const matchesSearch = !normalizedVendorSearch || [
+          vendor.name,
+          vendor.picName || '',
+          vendor.country || '',
+          vendor.email || '',
+          vendor.phone || '',
+          vendor.contact || '',
+          vendor.type || '',
+        ].some((value) => value.toLowerCase().includes(normalizedVendorSearch));
+        return matchesCountry && matchesType && matchesPic && matchesContact && matchesSearch;
+      })
+      .sort((left, right) => {
+        if (vendorSort === 'name-desc') return (right.name || '').localeCompare(left.name || '', 'id');
+        if (vendorSort === 'country-asc') return (left.country || '').localeCompare(right.country || '', 'id');
+        if (vendorSort === 'pic-asc') return (left.picName || '').localeCompare(right.picName || '', 'id');
+        return (left.name || '').localeCompare(right.name || '', 'id');
+      });
+    const hasActiveVendorFilters = Boolean(
+      vendorSearch
+      || vendorCountryFilter !== 'all'
+      || vendorTypeFilter !== 'all'
+      || vendorPicFilter !== 'all'
+      || vendorContactFilter !== 'all'
+      || vendorSort !== 'name-asc',
+    );
+    const vendorPageCount = Math.max(1, Math.ceil(filteredVendors.length / WORKSPACE_LIST_PAGE_SIZE));
     const currentVendorPage = Math.min(vendorPage, vendorPageCount);
-    const pagedVendors = vendors.slice(
+    const pagedVendors = filteredVendors.slice(
       (currentVendorPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
       currentVendorPage * WORKSPACE_LIST_PAGE_SIZE,
     );
 
     return (
     <div className="space-y-5">
-      <Panel title="Data identitas vendor / agent" subtitle="Catat dan kelola identitas vendor atau agent (Nama PIC, PT, Negara, Email, dan No. HP).">
-        <form onSubmit={handleAddVendor} className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-          <input
-            required
-            placeholder="Nama PIC *"
-            value={vendorForm.picName}
-            onChange={(event) => setVendorForm({ ...vendorForm, picName: event.target.value })}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <input
-            required
-            placeholder="Nama PT / Perusahaan *"
-            value={vendorForm.name}
-            onChange={(event) => setVendorForm({ ...vendorForm, name: event.target.value })}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <input
-            required
-            placeholder="Negara *"
-            value={vendorForm.country}
-            onChange={(event) => setVendorForm({ ...vendorForm, country: event.target.value })}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <input
-            required
-            type="email"
-            placeholder="Email *"
-            value={vendorForm.email}
-            onChange={(event) => setVendorForm({ ...vendorForm, email: event.target.value })}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <input
-            required
-            type="tel"
-            placeholder="No. HP *"
-            value={vendorForm.phone}
-            onChange={(event) => setVendorForm({ ...vendorForm, phone: event.target.value })}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <button type="submit" className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-bold text-white hover:bg-blue-800">
-            Tambah vendor / agent
-          </button>
-        </form>
-        {vendors.length === 0 ? <EmptyState>Belum ada data vendor / agent.</EmptyState> : (
+      <Panel
+        title={canManageVendors ? 'Data identitas vendor / agent' : 'Daftar Agent'}
+        subtitle={canManageVendors
+          ? 'Catat dan kelola identitas vendor atau agent (Nama PIC, PT, Negara, Email, dan No. HP).'
+          : 'Daftar identitas agent (mode baca saja — hanya Sales Support yang dapat mengubah data).'}
+      >
+        {canManageVendors ? (
+          <form onSubmit={handleAddVendor} className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+            <input
+              required
+              placeholder="Nama PIC *"
+              value={vendorForm.picName}
+              onChange={(event) => setVendorForm({ ...vendorForm, picName: event.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              required
+              placeholder="Nama PT / Perusahaan *"
+              value={vendorForm.name}
+              onChange={(event) => setVendorForm({ ...vendorForm, name: event.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              required
+              placeholder="Negara *"
+              value={vendorForm.country}
+              onChange={(event) => setVendorForm({ ...vendorForm, country: event.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              required
+              type="email"
+              placeholder="Email *"
+              value={vendorForm.email}
+              onChange={(event) => setVendorForm({ ...vendorForm, email: event.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              required
+              type="tel"
+              placeholder="No. HP *"
+              value={vendorForm.phone}
+              onChange={(event) => setVendorForm({ ...vendorForm, phone: event.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <button type="submit" className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-bold text-white hover:bg-blue-800">
+              Tambah vendor / agent
+            </button>
+          </form>
+        ) : (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            Mode baca saja: input, edit, dan hapus data Vendor / Agent hanya dapat dilakukan oleh role Sales Support.
+          </div>
+        )}
+        <div className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          <label className="relative xl:col-span-2">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={vendorSearch}
+              onChange={(event) => { setVendorSearch(event.target.value); setVendorPage(1); }}
+              placeholder="Cari nama PT, PIC, negara, email, atau no. HP..."
+              className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-xs"
+            />
+          </label>
+          <select
+            aria-label="Filter negara agent"
+            value={vendorCountryFilter}
+            onChange={(event) => { setVendorCountryFilter(event.target.value); setVendorPage(1); }}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+          >
+            <option value="all">Semua Negara ({vendors.length})</option>
+            {vendorCountries.map((country) => (
+              <option key={country} value={country}>{country}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter tipe agent"
+            value={vendorTypeFilter}
+            onChange={(event) => { setVendorTypeFilter(event.target.value as 'all' | 'Agent' | 'Carrier' | 'Trucker' | 'Customs Broker'); setVendorPage(1); }}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+          >
+            <option value="all">Semua Tipe</option>
+            <option value="Agent">Agent</option>
+            <option value="Carrier">Carrier</option>
+            <option value="Trucker">Trucker</option>
+            <option value="Customs Broker">Customs Broker</option>
+          </select>
+          <select
+            aria-label="Filter PIC agent"
+            value={vendorPicFilter}
+            onChange={(event) => { setVendorPicFilter(event.target.value); setVendorPage(1); }}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+          >
+            <option value="all">Semua PIC</option>
+            {vendorPics.map((pic) => (
+              <option key={pic} value={pic}>{pic}</option>
+            ))}
+          </select>
+          <div className="flex gap-2">
+            <select
+              aria-label="Filter kelengkapan kontak agent"
+              value={vendorContactFilter}
+              onChange={(event) => { setVendorContactFilter(event.target.value as 'all' | 'complete' | 'has_email' | 'has_phone'); setVendorPage(1); }}
+              className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="all">Semua Kontak</option>
+              <option value="complete">Email &amp; HP Lengkap</option>
+              <option value="has_email">Ada Email</option>
+              <option value="has_phone">Ada No. HP</option>
+            </select>
+            <select
+              aria-label="Urutkan agent"
+              value={vendorSort}
+              onChange={(event) => { setVendorSort(event.target.value as 'name-asc' | 'name-desc' | 'country-asc' | 'pic-asc'); setVendorPage(1); }}
+              className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="name-asc">Urut: PT A–Z</option>
+              <option value="name-desc">Urut: PT Z–A</option>
+              <option value="country-asc">Urut: Negara A–Z</option>
+              <option value="pic-asc">Urut: PIC A–Z</option>
+            </select>
+          </div>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+          <span>Menampilkan <strong>{filteredVendors.length}</strong> dari <strong>{vendors.length}</strong> data agent / vendor</span>
+          {hasActiveVendorFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setVendorSearch('');
+                setVendorCountryFilter('all');
+                setVendorTypeFilter('all');
+                setVendorPicFilter('all');
+                setVendorContactFilter('all');
+                setVendorSort('name-asc');
+                setVendorPage(1);
+              }}
+              className="font-bold text-red-700 hover:underline"
+            >
+              Reset semua filter
+            </button>
+          )}
+        </div>
+        {filteredVendors.length === 0 ? (
+          <EmptyState>{vendors.length === 0 ? 'Belum ada data vendor / agent.' : 'Tidak ada agent / vendor yang cocok dengan filter.'}</EmptyState>
+        ) : (
           <div className="mt-4 space-y-2">{pagedVendors.map((vendor) => (
             <div key={vendor.id} className="rounded-xl border border-slate-200 p-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3532,37 +3869,39 @@ export const WorkflowWorkspace: React.FC = () => {
                     PIC: <strong>{vendor.picName || '—'}</strong> · Email: {vendor.email || '—'} · No. HP: {vendor.phone || vendor.contact || '—'}
                   </p>
                 </div>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (editingVendorId === vendor.id) {
-                        setEditingVendorId(null);
-                      } else {
-                        setEditingVendorId(vendor.id);
-                        setVendorEditForm({
-                          picName: vendor.picName || '',
-                          name: vendor.name || '',
-                          country: vendor.country || '',
-                          email: vendor.email || '',
-                          phone: vendor.phone || vendor.contact || '',
-                        });
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-50"
-                  >
-                    <Pencil className="h-3 w-3" /> {editingVendorId === vendor.id ? 'Batal' : 'Edit'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeletingVendorId(vendor.id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 font-bold text-red-700 hover:bg-red-50"
-                  >
-                    <Trash2 className="h-3 w-3" /> Hapus
-                  </button>
-                </div>
+                {canManageVendors && (
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editingVendorId === vendor.id) {
+                          setEditingVendorId(null);
+                        } else {
+                          setEditingVendorId(vendor.id);
+                          setVendorEditForm({
+                            picName: vendor.picName || '',
+                            name: vendor.name || '',
+                            country: vendor.country || '',
+                            email: vendor.email || '',
+                            phone: vendor.phone || vendor.contact || '',
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Pencil className="h-3 w-3" /> {editingVendorId === vendor.id ? 'Batal' : 'Edit'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingVendorId(vendor.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 font-bold text-red-700 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3 w-3" /> Hapus
+                    </button>
+                  </div>
+                )}
               </div>
-              {editingVendorId === vendor.id && (
+              {canManageVendors && editingVendorId === vendor.id && (
                 <form
                   onSubmit={(event) => {
                     event.preventDefault();
@@ -3586,7 +3925,7 @@ export const WorkflowWorkspace: React.FC = () => {
         <PaginationControls
           page={currentVendorPage}
           pageCount={vendorPageCount}
-          totalItems={vendors.length}
+          totalItems={filteredVendors.length}
           pageSize={WORKSPACE_LIST_PAGE_SIZE}
           itemLabel="vendor / agent"
           onPageChange={setVendorPage}
@@ -3995,6 +4334,21 @@ export const WorkflowWorkspace: React.FC = () => {
           </button>
         </div>
 
+        <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3 text-xs sm:grid-cols-2">
+          <div>
+            <p className="text-[11px] font-semibold text-slate-500">Nomor PIB (No. Aju PIB)</p>
+            <p className="mt-0.5 font-bold text-slate-900">{job.pibAjuNo || 'Belum diisi'}</p>
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold text-slate-500">Posisi Barang / Status Pending</p>
+            <p className="mt-0.5">
+              <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${job.status === 'pending_customs' ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-slate-200 bg-white text-slate-800'}`}>
+                {shipmentStatusLabels[job.status] || (job.status || 'draft').replace(/_/g, ' ')}
+              </span>
+            </p>
+          </div>
+        </div>
+
         <div>
           <p className="mb-2 text-xs font-bold text-slate-700">Dokumen pabean</p>
           <div className="overflow-x-auto rounded-lg border border-slate-200">
@@ -4173,6 +4527,14 @@ export const WorkflowWorkspace: React.FC = () => {
                         <p className="font-bold text-slate-900">{job.jobNo}</p>
                         <p className="mt-1 font-semibold text-slate-800">{job.customerName}</p>
                         <p className="mt-1 text-[10px] text-slate-500">{job.origin} → {job.destination}</p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                            No. PIB: {job.pibAjuNo || 'Belum diisi'}
+                          </span>
+                          <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${job.status === 'pending_customs' ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-slate-200 bg-white text-slate-700'}`}>
+                            {shipmentStatusLabels[job.status] || (job.status || 'draft').replace(/_/g, ' ')}
+                          </span>
+                        </div>
                         {awaitingCostReview && (
                           <span className="mt-1.5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800">
                             Job Done · Menunggu Cek Biaya
@@ -4725,6 +5087,18 @@ export const WorkflowWorkspace: React.FC = () => {
                     placeholder="IM-AIR FREIGHT ..."
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
                   />
+                </label>
+                <label className="text-xs font-semibold text-slate-600">
+                  Rekening Bank (untuk PDF)
+                  <select
+                    value={debitNoteForm.bankAccountKey}
+                    onChange={(e) => setDebitNoteForm({ ...debitNoteForm, bankAccountKey: e.target.value as BankAccountKey })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+                  >
+                    {BANK_ACCOUNT_OPTIONS.map((opt) => (
+                      <option key={opt.key} value={opt.key}>{opt.label}</option>
+                    ))}
+                  </select>
                 </label>
                 <label className="flex items-center gap-2 self-end rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
                   <input
@@ -6051,128 +6425,7 @@ export const WorkflowWorkspace: React.FC = () => {
     );
   };
 
-  const renderBusinessMonitoring = () => {
-    const businessRows = businessMonitoringRows;
-    const exportWorkbook = async () => {
-      setBusinessExportError('');
-      setBusinessExporting(true);
-      try {
-        const { downloadBusinessMonitoringExcel } = await import('../../lib/exportBusinessMonitoringExcel');
-        await downloadBusinessMonitoringExcel(businessRows);
-      } catch (caught) {
-        setBusinessExportError(caught instanceof Error ? caught.message : 'Gagal membuat file Excel.');
-      } finally {
-        setBusinessExporting(false);
-      }
-    };
-
-    return (
-      <Panel
-        title="Business Monitoring"
-        subtitle="Format tabel mengikuti workbook Business Monitoring. Rumus total biaya, total income, GP, dan persentase ikut disertakan pada file XLSX."
-      >
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-500">
-            {businessRows.length} job · Data biaya yang tersimpan sebagai total ditandai sumbernya pada kolom NOTE.
-          </div>
-          <button
-            type="button"
-            onClick={() => void exportWorkbook()}
-            disabled={businessExporting}
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60"
-          >
-            <FileSpreadsheet className="h-4 w-4" />
-            {businessExporting ? 'Menyiapkan XLSX...' : 'Download XLSX'}
-          </button>
-        </div>
-        {businessExportError && (
-          <p role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-            Gagal mengekspor workbook: {businessExportError}
-          </p>
-        )}
-        {businessRows.length === 0 ? <EmptyState>Belum ada Job Order untuk ditampilkan.</EmptyState> : (
-          <div className="overflow-auto rounded-lg border border-slate-200">
-            <table className="min-w-[4200px] border-collapse text-left text-[10px]">
-              <thead className="sticky top-0 z-10 bg-slate-100 text-slate-700">
-                <tr>
-                  {BUSINESS_INFO_COLUMNS.map((label, index) => (
-                    <th
-                      key={`info-${index}`}
-                      id={`business-column-${excelColumnName(index + 1)}`}
-                      rowSpan={2}
-                      className="border border-slate-300 px-2 py-2 text-center font-bold"
-                    >
-                      {label || <span className="sr-only">Ukuran</span>}
-                    </th>
-                  ))}
-                  <th rowSpan={2} aria-hidden="true" className="border border-slate-300 px-2 py-2" />
-                  <th rowSpan={2} aria-hidden="true" className="border border-slate-300 px-2 py-2" />
-                  <th id="business-column-N" colSpan={BUSINESS_COST_COLUMNS.length - 2} className="border border-slate-300 px-2 py-2 text-center font-bold">COST</th>
-                  <th id="business-column-AL" rowSpan={2} className="border border-slate-300 px-2 py-2 text-center font-bold">{BUSINESS_RESULT_COLUMNS[0]}</th>
-                  <th id="business-column-AM" colSpan={3} className="border border-slate-300 px-2 py-2 text-center font-bold">INCOME</th>
-                  {BUSINESS_RESULT_COLUMNS.slice(4).map((label, index) => {
-                    const columnNumber = 42 + index;
-                    return (
-                      <th
-                        key={`result-${label}`}
-                        id={`business-column-${excelColumnName(columnNumber)}`}
-                        rowSpan={2}
-                        className="border border-slate-300 px-2 py-2 text-center font-bold"
-                      >
-                        {label}
-                      </th>
-                    );
-                  })}
-                </tr>
-                <tr>
-                  {BUSINESS_COST_COLUMNS.map((label, index) => (
-                    <th
-                      key={`cost-${label}`}
-                      id={`business-column-${excelColumnName(12 + index)}`}
-                      className="border border-slate-300 px-2 py-2 text-center font-bold"
-                    >
-                      {label}
-                    </th>
-                  ))}
-                  {BUSINESS_RESULT_COLUMNS.slice(1, 4).map((label, index) => (
-                    <th
-                      key={`income-${label}`}
-                      id={`business-column-${excelColumnName(39 + index)}`}
-                      className="border border-slate-300 px-2 py-2 text-center font-bold"
-                    >
-                      {label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {businessRows.map((row) => (
-                  <tr key={row.jobNo} className="odd:bg-white even:bg-slate-50">
-                    {getBusinessMonitoringCells(row).map((value, index) => {
-                      const isCurrency = index >= 11 && index <= 44;
-                      const displayValue = isCurrency
-                        ? Number(value) === 0 ? '—' : currency(Number(value))
-                        : index === 46
-                          ? `${Number(value).toFixed(2)}%`
-                          : value === '' ? '—' : String(value);
-                      return (
-                        <td
-                          key={`${row.jobNo}-${index}`}
-                          className={`border border-slate-200 px-2 py-2 ${isCurrency ? 'text-right' : 'text-left'} ${index === 37 || index === 41 || index === 44 ? 'font-bold' : ''}`}
-                        >
-                          {displayValue}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-    );
-  };
+  const renderBusinessMonitoring = () => <BusinessMonitoringPage />;
 
   const renderJobOrderHistory = () => {
     const searchTerm = jobHistorySearch.trim().toLowerCase();
@@ -6465,11 +6718,7 @@ export const WorkflowWorkspace: React.FC = () => {
     exim: renderExim,
     soa: renderSoa,
     debitNotes: renderAdmin,
-<<<<<<< HEAD
-=======
-    payments: renderPayments,
     businessMonitoring: renderBusinessMonitoring,
->>>>>>> 23a1ed149937b9e99bc2fff6f85504b01a46a707
     pettyCash: renderPettyCash,
     invoicing: renderAdmin,
     accountingInvoices: renderAccountingInvoices,
@@ -6741,10 +6990,10 @@ export const WorkflowWorkspace: React.FC = () => {
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Vessel / Flight</span><strong className="text-slate-800">{job.vesselOrFlight || '—'}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">No. Kontainer</span><strong className="text-slate-800">{job.containerNo || '—'}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">BL / AWB</span><strong className="text-slate-800">{job.blNumber || '—'}</strong></div>
-                  <div className="flex justify-between gap-2"><span className="text-slate-500">No. Aju PIB</span><strong className="text-slate-800">{job.pibAjuNo || '—'}</strong></div>
+                  <div className="flex justify-between gap-2"><span className="text-slate-500">Nomor PIB (No. Aju)</span><strong className="text-slate-800">{job.pibAjuNo || '—'}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Incoterm</span><strong className="text-slate-800">{job.incoterm || 'Belum ditentukan'}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">ETD / ETA</span><strong className="text-slate-800">{job.etd || '—'} / {job.eta || '—'}</strong></div>
-                  <div className="flex justify-between gap-2"><span className="text-slate-500">Posisi Barang</span><strong className="text-slate-800">{shipmentStatusLabels[job.status] || (job.status || 'draft').replace(/_/g, ' ')}</strong></div>
+                  <div className="flex justify-between gap-2"><span className="text-slate-500">Posisi Barang</span><strong className={job.status === 'pending_customs' ? 'text-amber-700' : 'text-slate-800'}>{shipmentStatusLabels[job.status] || (job.status || 'draft').replace(/_/g, ' ')}</strong></div>
                   <div className="flex justify-between gap-2"><span className="text-slate-500">Quotation</span><strong className="text-slate-800">{quotation ? `${quotation.quotationNo} (${quotationStageLabels[quotation.workflowStage]})` : job.quotationStatus || '—'}</strong></div>
                   {job.trackingUrl && (
                     <div className="flex justify-between gap-2 pt-1">
@@ -6906,11 +7155,11 @@ export const WorkflowWorkspace: React.FC = () => {
               />
             </label>
             <label className="block space-y-1 font-semibold text-slate-700 sm:col-span-2">
-              No. Aju PIB
+              Nomor PIB (No. Aju PIB)
               <input
                 value={shipmentForm.pibAjuNo}
                 onChange={(e) => setShipmentForm({ ...shipmentForm, pibAjuNo: e.target.value })}
-                placeholder="Ketik nomor pengajuan (Aju) PIB secara manual..."
+                placeholder="Masukkan Nomor PIB / No. Aju PIB secara manual..."
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
             </label>
@@ -7075,7 +7324,7 @@ export const WorkflowWorkspace: React.FC = () => {
                 <div>
                   <p className="text-[10px] font-bold uppercase text-slate-500">Estimasi Awal</p>
                   <p className="mt-1 text-slate-700">Cost: <strong>{currency(quotationToIssue.totalCostEst)}</strong></p>
-                  <p className="mt-0.5 text-slate-700">Harga jual: <strong>{currency(quotationToIssue.totalSellingEst)}</strong></p>
+                  <p className="mt-0.5 text-slate-700">Selling Cost: <strong>{currency(quotationToIssue.totalSellingEst)}</strong></p>
                 </div>
                 <div className="sm:col-span-2">
                   <p className="text-[10px] font-bold uppercase text-slate-500">Legalitas</p>
@@ -7094,7 +7343,7 @@ export const WorkflowWorkspace: React.FC = () => {
                 <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
                   <p className="font-bold text-amber-900">Peringatan: Margin Minus {currency(margin)}</p>
                   <p className="mt-1 text-[11px] leading-relaxed text-amber-800">
-                    Estimasi biaya lebih tinggi daripada harga jual. Pastikan sudah ada persetujuan sebelum menerbitkan Job Number.
+                    Estimasi biaya lebih tinggi daripada Selling Cost. Pastikan sudah ada persetujuan sebelum menerbitkan Job Number.
                   </p>
                   <label className="mt-3 flex cursor-pointer items-start gap-2 text-[11px] font-semibold text-amber-950">
                     <input
@@ -7269,11 +7518,8 @@ export const WorkflowWorkspace: React.FC = () => {
           const eximJobs = jobs.filter((job) => job.workflowStage === 'exim_work').length;
           const pendingFieldTasks = fieldTasks.filter((task) => !task.completed).length;
           const totalPettyCash = pettyCashEntries.reduce((sum, entry) => sum + entry.amount, 0);
-          const pnlMargin = businessMonitoringRows.reduce(
-            (margin, row) => margin + getBusinessMonitoringTotals(row).grossProfit,
-            0,
-          );
-          const summaryItems: { tab: string; title: string; value: string; detail: string; focusColumn?: string }[] = (() => {
+          const pnlMargin = getEstimatedBusinessGrossProfit();
+          const summaryItems: { tab: string; title: string; value: string; detail: string }[] = (() => {
             switch (role) {
               case 'sales_marketing':
                 return [
@@ -7308,6 +7554,13 @@ export const WorkflowWorkspace: React.FC = () => {
                   { tab: 'business-monitoring', title: 'Business Monitoring', value: `${jobs.length} job`, detail: 'Rekap shipment dan keuangan' },
                   { tab: 'pnl-data', title: 'Data PNL', value: `${pnlReports.length} laporan`, detail: 'Ringkasan PNL tersimpan' },
                 ];
+              case 'accounting':
+                return [
+                  { tab: 'business-monitoring', title: 'Business Monitoring', value: `${jobs.length} job`, detail: 'Rekap shipment dan profitabilitas' },
+                  { tab: 'job-history', title: 'Riwayat Job Order', value: `${jobs.length} job`, detail: `${activeJobCount} masih berjalan` },
+                  { tab: 'pnl-data', title: 'Data PNL', value: `${pnlReports.length} laporan`, detail: 'Laporan tersedia' },
+                  { tab: 'pnl-data', title: 'Belum rekonsiliasi', value: `${unreconciledBills} tagihan`, detail: 'Tagihan vendor perlu diperiksa' },
+                ];
               case 'bod':
                 return [
                   { tab: 'job-history', title: 'Riwayat Job Order', value: `${jobs.length} job`, detail: `${activeJobCount} masih berjalan · hanya-baca` },
@@ -7333,7 +7586,7 @@ export const WorkflowWorkspace: React.FC = () => {
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
                 {summaryItems.map((item, index) => {
-                  const canOpen = role !== 'super_admin' || Boolean(item.focusColumn);
+                  const canOpen = true;
                   return (
                   <button
                     key={`${item.tab}-${item.title}`}
@@ -7351,8 +7604,7 @@ export const WorkflowWorkspace: React.FC = () => {
                           setInvoiceSearch('');
                         }
                       }
-                      if (role === 'super_admin') openBusinessMonitoring(item.focusColumn || 'A');
-                      else setActiveTab(item.tab);
+                      setActiveTab(item.tab);
                       setExecutiveOverviewOpen(false);
                     }}
                     aria-label={`${item.title}: ${item.value}${canOpen ? '. Buka halaman' : ''}`}

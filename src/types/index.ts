@@ -4,7 +4,8 @@ export type UserRole =
   | 'exim' 
   | 'admin_invoice' 
   | 'accounting'
-  | 'bod';
+  | 'bod'
+  | 'super_admin';
 
 export interface UserProfile {
   id: string;
@@ -81,7 +82,7 @@ export interface AssignedJob {
   jobNumber: string; // e.g. #JKT-2025-0891
   customer: string;
   customerId?: string;
-  shipmentType: 'Export' | 'Import';
+  shipmentType: 'Export' | 'Import' | 'Domestic';
   mode: ShipmentMode | string;
   pol?: string;
   pod?: string;
@@ -344,6 +345,17 @@ export interface InvoiceCategorySection {
   lines: InvoiceLineRow[];
 }
 
+export type BankAccountKey = 'mandiri_idr' | 'mandiri_usd';
+
+export interface InvoiceInsurance {
+  enabled: boolean;
+  currency: string;
+  minAmount: number;
+  tsiAmount: number;
+  percentage: number;
+  amountIdr: number;
+}
+
 export interface Invoice {
   id: string;
   jobId: string;
@@ -370,6 +382,8 @@ export interface Invoice {
   shipmentHeader?: string;
   currencyRates?: Record<string, number>;
   sections?: InvoiceCategorySection[];
+  insurance?: InvoiceInsurance;
+  bankAccountKey?: BankAccountKey;
   lineItems?: { description: string; amount: number }[];
   status: InvoiceStatus;
   deliveryStatus: 'draft' | 'sent';
@@ -475,6 +489,7 @@ export interface DebitNote {
   pengajuanNo?: string;
   shipmentHeader?: string;
   stampFee?: number;
+  bankAccountKey?: BankAccountKey;
   items?: DebitNoteLineItem[];
   amount: number;
   reason: string;

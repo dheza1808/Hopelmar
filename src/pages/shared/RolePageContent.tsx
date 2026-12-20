@@ -26,7 +26,17 @@ export const RolePageContent: React.FC<RolePageContentProps> = ({ role, activeTa
     case 'exim':
       return <EximPage activeTab={activeTab} views={views} />;
     case 'accounting':
+    case 'bod':
+      return <AccountingPage activeTab={activeTab} views={views} />;
     case 'admin_invoice':
-      return <InvoicingPage role={role} activeTab={activeTab} views={views} />;
+      return <InvoicingPage activeTab={activeTab} views={views} />;
+    case 'super_admin': {
+      const businessDashboard = activeTab === 'business-monitoring'
+        ? <BusinessMonitoringPage />
+        : activeTab === 'pnl-data'
+          ? <div className="space-y-5">{views.reports()}{views.reconciliation()}</div>
+          : views.dashboard();
+      return <SuperAdminPage activeTab={activeTab} businessDashboard={businessDashboard} />;
+    }
   }
 };

@@ -1,12 +1,14 @@
 import React, { createContext, Dispatch, SetStateAction, useContext, useEffect, useRef, useState } from 'react';
 import {
   AssignedJob,
+  BankAccountKey,
   CustomerAccount,
   DebitNote,
   DebitNoteLineItem,
   FieldTask,
   Invoice,
   InvoiceCategorySection,
+  InvoiceInsurance,
   Job,
   JobActivityLog,
   JobCustomsDocumentEntry,
@@ -57,6 +59,8 @@ export interface InvoiceDraftInput {
   shipmentHeader?: string;
   currencyRates?: Record<string, number>;
   sections?: InvoiceCategorySection[];
+  insurance?: InvoiceInsurance;
+  bankAccountKey?: BankAccountKey;
   subtotal?: number;
   vatTaxBase?: number;
   vatRate?: number;
@@ -101,7 +105,7 @@ interface AuthContextType {
   addDocument: (document: Omit<JobDocument, 'id' | 'uploadedAt'>) => void;
   updateDocumentStatus: (documentId: string, status: JobDocument['status']) => void;
   addQuotation: (quotation: Omit<Quotation, 'id' | 'estimatedMargin' | 'workflowStage' | 'revisionNumber' | 'customerType'> & Partial<Pick<Quotation, 'workflowStage' | 'revisionNumber' | 'customerType'>>) => void;
-  updateQuotationDetails: (quotationId: string, updates: Pick<Quotation, 'customerId' | 'customerName' | 'customerType' | 'salesPic' | 'rfqNo' | 'incoterm' | 'origin' | 'destination' | 'serviceType' | 'cargoDescription' | 'totalSellingEst' | 'totalCostEst' | 'validUntil' | 'paymentTerms' | 'notes' | 'rateSections'>, action?: 'keep' | 'draft' | 'send_to_support') => void;
+  updateQuotationDetails: (quotationId: string, updates: Pick<Quotation, 'customerId' | 'customerName' | 'customerType' | 'salesPic' | 'rfqNo' | 'incoterm' | 'origin' | 'destination' | 'serviceType' | 'cargoDescription' | 'totalSellingEst' | 'totalCostEst' | 'validUntil' | 'paymentTerms' | 'notes' | 'rateSections'> & Partial<Pick<Quotation, 'quotationNo'>>, action?: 'keep' | 'draft' | 'send_to_support') => void;
   sendQuotationToSupport: (quotationId: string) => void;
   updateInvoiceStatus: (invoiceId: string, amountPaid: number, paymentMethod: PaymentMethod) => void;
   recordCustomerApproval: (quotationId: string) => void;
@@ -148,6 +152,7 @@ interface AuthContextType {
       pengajuanNo?: string;
       shipmentHeader?: string;
       stampFee?: number;
+      bankAccountKey?: BankAccountKey;
       items?: DebitNoteLineItem[];
     },
   ) => void;
@@ -205,6 +210,8 @@ const normalizeUserRole = (value: unknown): UserRole | null => {
     case 'board_of_directors':
     case 'board of directors':
       return 'bod';
+    case 'super_admin':
+      return 'super_admin';
     case 'manager':
       return 'sales_marketing';
     default:
@@ -339,6 +346,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           admin_invoice: 'Admin Invoice + Pengadaan',
           accounting: 'Accounting',
           bod: 'BOD',
+          super_admin: 'Super Admin',
         };
 
         const fullName = data.full_name || session.user.email?.split('@')[0] || 'User';
@@ -1078,12 +1086,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (jobs.some((job) => job.jobNo === jobNumber)) {
       throw new Error(`Job Number ${jobNumber} sudah digunakan. Tutup konfirmasi dan coba lagi untuk mendapatkan nomor terbaru.`);
     }
+    const normalizedQuotationMeta = `${quotation.quotationNo} ${quotation.serviceType}`.toLowerCase();
+    const inferredShipmentType: Job['shipmentType'] = normalizedQuotationMeta.includes('domest')
+      ? 'Domestic'
+      : normalizedQuotationMeta.includes('impor')
+        ? 'Import'
+        : 'Export';
     const job = toJob({
       id: `j-${Date.now()}`,
       jobNumber,
       customer: quotation.customerName,
       customerId: quotation.customerId,
-      shipmentType: 'Export',
+      shipmentType: inferredShipmentType,
       mode: quotation.serviceType,
       pol: quotation.origin,
       pod: quotation.destination,
@@ -1368,6 +1382,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       shipmentHeader: draft?.shipmentHeader?.trim() || `${job.shipmentType?.toUpperCase() || ''}-${(job.serviceType || job.mode || '').toUpperCase()} . ${job.customerName.toUpperCase()} . ${(job.origin || '').toUpperCase()} - ${(job.destination || '').toUpperCase()}`,
       currencyRates: draft?.currencyRates,
       sections: draft?.sections,
+      insurance: draft?.insurance,
+      bankAccountKey: draft?.bankAccountKey || 'mandiri_idr',
       lineItems,
       status: 'unpaid',
       deliveryStatus: 'draft',
@@ -1430,6 +1446,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       shipmentHeader: draft.shipmentHeader?.trim() || '',
       currencyRates: draft.currencyRates,
       sections: draft.sections,
+      insurance: draft.insurance,
+      bankAccountKey: draft.bankAccountKey || 'mandiri_idr',
       lineItems: sectionLineItems,
       status: 'unpaid',
       deliveryStatus: 'draft',
@@ -1472,6 +1490,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             shipmentHeader: draft.shipmentHeader !== undefined ? draft.shipmentHeader.trim() : item.shipmentHeader,
             currencyRates: draft.currencyRates ?? item.currencyRates,
             sections: draft.sections ?? item.sections,
+            insurance: draft.insurance ?? item.insurance,
+            bankAccountKey: draft.bankAccountKey ?? item.bankAccountKey,
             lineItems: sectionLineItems?.length ? sectionLineItems : item.lineItems,
             subtotal,
             vatTaxBase: draft.vatTaxBase ?? item.vatTaxBase,
@@ -1539,6 +1559,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const addVendor = (data: Omit<Vendor, 'id'>) => {
+    if (user?.role !== 'sales_support') throw new Error('Hanya role Sales Support yang dapat menambah data Vendor/Agent.');
     if (!data.name.trim()) throw new Error('Nama PT / perusahaan vendor wajib diisi.');
     setVendors((prev) => [{
       ...data,
@@ -1555,6 +1576,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     vendorId: string,
     updates: Partial<Pick<Vendor, 'name' | 'picName' | 'country' | 'email' | 'phone' | 'type' | 'contact'>>,
   ) => {
+    if (user?.role !== 'sales_support') throw new Error('Hanya role Sales Support yang dapat mengubah data Vendor/Agent.');
     if (!vendors.some((v) => v.id === vendorId)) {
       throw new Error('Vendor tidak ditemukan.');
     }
@@ -1565,6 +1587,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteVendor = (vendorId: string) => {
+    if (user?.role !== 'sales_support') throw new Error('Hanya role Sales Support yang dapat menghapus data Vendor/Agent.');
     setVendors((prev) => prev.filter((v) => v.id !== vendorId));
   };
 
@@ -1667,6 +1690,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pengajuanNo?: string;
       shipmentHeader?: string;
       stampFee?: number;
+      bankAccountKey?: BankAccountKey;
       items?: DebitNoteLineItem[];
     },
   ) => {
@@ -1691,6 +1715,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       awbNo: details?.awbNo?.trim() ?? invoice.awbNo ?? job.blNumber ?? '',
       pengajuanNo: details?.pengajuanNo?.trim() ?? invoice.pengajuanNo ?? job.pibAjuNo ?? '',
       shipmentHeader: details?.shipmentHeader?.trim() ?? invoice.shipmentHeader ?? '',
+      bankAccountKey: details?.bankAccountKey || invoice.bankAccountKey || 'mandiri_idr',
       stampFee: details?.stampFee ?? 0,
       items: details?.items,
       amount,

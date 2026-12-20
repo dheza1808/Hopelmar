@@ -167,9 +167,10 @@ export const JobList: React.FC<JobListProps> = ({
             onChange={(e) => setTradeFilter(e.target.value)}
             className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs focus:outline-none"
           >
-            <option value="All">Export / Import (All)</option>
+            <option value="All">Export / Import / Domestik (All)</option>
             <option value="Export">Export</option>
             <option value="Import">Import</option>
+            <option value="Domestic">Domestik</option>
           </select>
 
           <select
@@ -386,6 +387,7 @@ export const JobList: React.FC<JobListProps> = ({
               >
                 <option value="Export">Export</option>
                 <option value="Import">Import</option>
+                <option value="Domestic">Domestik</option>
               </select>
             </div>
             <div>

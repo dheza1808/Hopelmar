@@ -60,6 +60,9 @@ export default function App() {
           <Route element={<ProtectedRoute allowedRoles={['bod']} />}>
             <Route path="/bod" element={<WorkflowWorkspace />} />
           </Route>
+          <Route element={<ProtectedRoute allowedRoles={['super_admin']} />}>
+            <Route path="/super-admin" element={<WorkflowWorkspace />} />
+          </Route>
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
       </AuthProvider>

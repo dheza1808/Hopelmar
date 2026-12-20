@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Printer, Trash2 } from 'lucide-react';
 import type {
+  BankAccountKey,
   CustomerAccount,
   Invoice,
   InvoiceCategorySection,
   InvoiceColumn,
+  InvoiceInsurance,
   InvoiceLineRow,
   Job,
   PaymentMethod,
@@ -14,7 +16,9 @@ import type { InvoiceDraftInput } from '../../context/AuthContext';
 import { currencyOptions } from '../../lib/currencies';
 import { printInvoiceDocument } from '../../lib/printDocument';
 import {
+  BANK_ACCOUNT_OPTIONS,
   addDaysToIsoDate,
+  calculateInsuranceAmountIdr,
   calculateInvoiceLineAmountIdr,
   createDefaultInvoiceSections,
   createEmptyInvoiceLine,
@@ -110,6 +114,17 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
     existingInvoice?.paymentMethod
       || (customer?.creditTerms?.toLowerCase().includes('cod') ? 'COD' : 'Kredit'),
   );
+  const [bankAccountKey, setBankAccountKey] = useState<BankAccountKey>(
+    existingInvoice?.bankAccountKey || 'mandiri_idr',
+  );
+  const [insurance, setInsurance] = useState<InvoiceInsurance>(() => ({
+    enabled: existingInvoice?.insurance?.enabled ?? false,
+    currency: existingInvoice?.insurance?.currency ?? 'USD',
+    minAmount: existingInvoice?.insurance?.minAmount ?? 35,
+    tsiAmount: existingInvoice?.insurance?.tsiAmount ?? 0,
+    percentage: existingInvoice?.insurance?.percentage ?? 0.18,
+    amountIdr: existingInvoice?.insurance?.amountIdr ?? 0,
+  }));
 
   const [currencyRates, setCurrencyRates] = useState<Record<string, number>>(
     existingInvoice?.currencyRates || { USD: 16000 },
@@ -167,8 +182,8 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
     () => sections.reduce(
       (sum, section) => sum + section.lines.reduce((secSum, line) => secSum + (Number(line.amountIdr) || 0), 0),
       0,
-    ),
-    [sections],
+    ) + (insurance.enabled ? (Number(insurance.amountIdr) || 0) : 0),
+    [sections, insurance],
   );
 
   const computedVatTaxBase = useMemo(() => {
@@ -387,6 +402,8 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
       shipmentHeader,
       currencyRates: activeRates,
       sections,
+      insurance: insurance.enabled ? insurance : undefined,
+      bankAccountKey,
       subtotal: totalSales,
       vatTaxBase: computedVatTaxBase,
       vatRate: vatPreset === '1.1' ? 1.1 : vatPreset === '11' ? 11 : vatPreset === '12_dpp' ? 12 : 0,
@@ -424,6 +441,8 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
       shipmentHeader: draft.shipmentHeader,
       currencyRates: draft.currencyRates,
       sections: draft.sections,
+      insurance: draft.insurance,
+      bankAccountKey: draft.bankAccountKey,
       status: existingInvoice?.status || 'unpaid',
       deliveryStatus: existingInvoice?.deliveryStatus || 'draft',
       paymentMethod,
@@ -602,6 +621,18 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
             className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
           />
         </label>
+        <label className="font-semibold text-slate-700 sm:col-span-2">
+          Rekening Bank Perusahaan (untuk Cetak PDF)
+          <select
+            value={bankAccountKey}
+            onChange={(e) => setBankAccountKey(e.target.value as BankAccountKey)}
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+          >
+            {BANK_ACCOUNT_OPTIONS.map((opt) => (
+              <option key={opt.key} value={opt.key}>{opt.label}</option>
+            ))}
+          </select>
+        </label>
       </div>
 
       {/* Kurs Currency -> IDR Manager */}
@@ -706,8 +737,8 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
                     aria-label="Judul kategori invoice"
                     value={section.title}
                     onChange={(e) => updateSection(section.id, (sec) => ({ ...sec, title: e.target.value }))}
-                    placeholder="Contoh: EXWORK / CUSTOM CLEARANCE"
-                    className="w-full max-w-xs rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-black uppercase text-slate-900"
+                    placeholder="Kosongkan atau ketik kategori (mis. Exwork, Handling Origin)"
+                    className="w-full max-w-xs rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-bold text-slate-900"
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -890,6 +921,117 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
             </section>
           );
         })}
+      </div>
+
+      {/* Insurance Section */}
+      <div className="rounded-xl border border-slate-300 bg-slate-100/80 p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="inline-flex items-center gap-2 font-bold text-slate-900">
+            <input
+              type="checkbox"
+              checked={insurance.enabled}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                setInsurance((prev) => ({
+                  ...prev,
+                  enabled,
+                  amountIdr: enabled && prev.amountIdr <= 0
+                    ? calculateInsuranceAmountIdr(prev, currencyRates)
+                    : prev.amountIdr,
+                }));
+              }}
+            />
+            <span>Tambahan Asuransi (Insurance)</span>
+          </label>
+          <span className="text-[11px] text-slate-500">
+            Baris asuransi diblok di bawah rincian biaya dan otomatis dijumlahkan ke Total Sales.
+          </span>
+        </div>
+        {insurance.enabled && (
+          <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+            <label className="font-semibold text-slate-700">
+              Mata Uang Min.
+              <select
+                value={insurance.currency}
+                onChange={(e) => {
+                  const currency = e.target.value;
+                  setInsurance((prev) => {
+                    const next = { ...prev, currency };
+                    return { ...next, amountIdr: calculateInsuranceAmountIdr(next, currencyRates) };
+                  });
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+              >
+                <option value="USD">USD</option>
+                <option value="IDR">IDR</option>
+              </select>
+            </label>
+            <label className="font-semibold text-slate-700">
+              Nominal Minimal ({insurance.currency})
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={insurance.minAmount}
+                onChange={(e) => {
+                  const minAmount = Number(e.target.value) || 0;
+                  setInsurance((prev) => {
+                    const next = { ...prev, minAmount };
+                    return { ...next, amountIdr: calculateInsuranceAmountIdr(next, currencyRates) };
+                  });
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              Nilai Barang / TSI (IDR)
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={insurance.tsiAmount || ''}
+                onChange={(e) => {
+                  const tsiAmount = Number(e.target.value) || 0;
+                  setInsurance((prev) => {
+                    const next = { ...prev, tsiAmount };
+                    return { ...next, amountIdr: calculateInsuranceAmountIdr(next, currencyRates) };
+                  });
+                }}
+                placeholder="Opsional, misal 51637089.86"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              Persentase Pengali (%)
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={insurance.percentage}
+                onChange={(e) => {
+                  const percentage = Number(e.target.value) || 0;
+                  setInsurance((prev) => {
+                    const next = { ...prev, percentage };
+                    return { ...next, amountIdr: calculateInsuranceAmountIdr(next, currencyRates) };
+                  });
+                }}
+                placeholder="0.15 atau 0.18"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              Amount Asuransi (IDR)
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={insurance.amountIdr || ''}
+                onChange={(e) => setInsurance((prev) => ({ ...prev, amountIdr: Number(e.target.value) || 0 }))}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-emerald-50/50 px-2.5 py-1.5 text-right font-mono text-xs font-bold text-slate-900"
+              />
+            </label>
+          </div>
+        )}
       </div>
 
       {/* Summary & Tax / Stamp */}
