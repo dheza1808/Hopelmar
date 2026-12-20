@@ -710,13 +710,15 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
               Ketik nama kategori (mis. AIR FREIGHT, EXWORK, CUSTOM CLEARANCE), lalu tambah/ubah/geser kolom &amp; baris seperti Quotation.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => addSection()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
-          >
-            <Plus className="h-3.5 w-3.5" /> Tambah Kategori
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => addSection()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              <Plus className="h-3.5 w-3.5" /> Tambah Kategori
+            </button>
+          </div>
         </div>
 
         <datalist id="invoice-category-suggestions">

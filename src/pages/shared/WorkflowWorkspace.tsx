@@ -2,13 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { roleNavItems } from '../../components/layout/Sidebar';
 import { useAuth } from '../../context/AuthContext';
-<<<<<<< HEAD
-import { BankAccountKey, CustomerAccount, DebitNote, DebitNoteLineItem, Invoice, Job, JobCustomsDocumentEntry, JobDocumentType, JobStatus, JobWorkflowStage, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
-import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ChevronDown, ClipboardList, Clock3, CreditCard, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Plus, Printer, Search, Trash2, Truck, Users, Wallet, X } from 'lucide-react';
-=======
-import { CustomerAccount, DebitNote, DebitNoteLineItem, Invoice, Job, JobCustomsDocumentEntry, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
-import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ChevronDown, ClipboardList, Clock3, CreditCard, Download, ExternalLink, FileSpreadsheet, FileText, Pencil, Plus, Printer, Search, Send, Trash2, Truck, Users, Wallet, X } from 'lucide-react';
->>>>>>> 738641bc5069b4368cb47ff30f8e8e399d9fa14f
+import { BankAccountKey, ContainerDeposit, ContainerDepositStatus, CustomerAccount, DebitNote, DebitNoteLineItem, Invoice, Job, JobCustomsDocumentEntry, JobDocumentType, JobStatus, JobWorkflowStage, PaymentMethod, PettyCashCategory, PettyCashEntry, PettyCashEntryType, Quotation, QuotationRateLine, QuotationRateSections } from '../../types';
+import { ArrowUpRight, BarChart3, BriefcaseBusiness, Calendar, CheckCircle2, ChevronDown, ClipboardList, Clock3, CreditCard, ExternalLink, FileSpreadsheet, FileText, Package, Pencil, Plus, Printer, Search, Trash2, Truck, Users, Wallet, X } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { getQuotationRateColumns, getQuotationRateValues } from '../../lib/quotationRateColumns';
 import {
@@ -22,16 +17,10 @@ import {
   printSoaDocument,
 } from '../../lib/printDocument';
 import { downloadPettyCashExcel } from '../../lib/exportPettyCashExcel';
-<<<<<<< HEAD
+import { computeInvoiceMonitoringBreakdown, exportOutstandingMonitoringExcel } from '../../lib/exportOutstandingMonitoringExcel';
 import { downloadExcel } from '../../lib/exportBusinessMonitoringExcel';
 import { getJobAdditionalCostHistory } from '../../lib/jobAdditionalCostHistory';
 import { getJobCustomsDocumentHistory } from '../../lib/jobCustomsDocumentHistory';
-=======
-import { downloadBusinessMonitoringExcel, downloadExcel } from '../../lib/exportBusinessMonitoringExcel';
-import { getJobAdditionalCostHistory } from '../../lib/jobAdditionalCostHistory';
-import { getJobCustomsDocumentHistory } from '../../lib/jobCustomsDocumentHistory';
-import { buildBusinessMonitoringRows, BUSINESS_COST_COLUMNS, BUSINESS_INFO_COLUMNS, BUSINESS_RESULT_COLUMNS, getBusinessMonitoringCells, getBusinessMonitoringTotals } from '../../lib/businessMonitoring';
->>>>>>> 738641bc5069b4368cb47ff30f8e8e399d9fa14f
 import { clearLastSubmittedFormDraft } from '../../lib/formDrafts';
 import {
   BANK_ACCOUNT_OPTIONS,
@@ -333,23 +322,6 @@ const getNextJobNumberParts = (jobs: Job[], rawPrefix: string) => {
     sequence,
     fullNumber: `${fullPrefix}${sequence}`,
   };
-};
-
-const downloadCsv = (filename: string, headers: string[], rows: (string | number)[][]) => {
-  const escapeCell = (value: string | number) => {
-    const str = String(value ?? '');
-    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
-  };
-  const csvContent = [headers, ...rows].map((row) => row.map(escapeCell).join(',')).join('\n');
-  const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
 };
 
 const isInvoiceOverdue = (dueDate: string, outstandingBalance: number) => {
@@ -680,6 +652,7 @@ export const WorkflowWorkspace: React.FC = () => {
     fieldTasks,
     pettyCashEntries,
     debitNotes,
+    containerDeposits,
     activityLogs,
     addQuotation,
     updateQuotationDetails,
@@ -699,6 +672,7 @@ export const WorkflowWorkspace: React.FC = () => {
     createInvoiceForJob,
     createManualInvoice,
     updateInvoiceDetails,
+    updateInvoicePaymentRecord,
     createPnlReport,
     addCustomer,
     addVendor,
@@ -709,6 +683,8 @@ export const WorkflowWorkspace: React.FC = () => {
     completeFieldTask,
     addPettyCashEntry,
     addDebitNote,
+    addContainerDeposit,
+    updateContainerDeposit,
     addDocument,
     updateDocumentStatus,
   } = useAuth();
@@ -790,6 +766,49 @@ export const WorkflowWorkspace: React.FC = () => {
   const [soaToMonth, setSoaToMonth] = useState('');
   const [soaSearch, setSoaSearch] = useState('');
   const [soaAttnOverride, setSoaAttnOverride] = useState('');
+  const [outstandingPaidFilter, setOutstandingPaidFilter] = useState<'all' | 'unpaid' | 'paid'>('all');
+  const [outstandingPaidSearch, setOutstandingPaidSearch] = useState('');
+  const [outstandingPaidPage, setOutstandingPaidPage] = useState(1);
+  const [paymentEditTarget, setPaymentEditTarget] = useState<Invoice | null>(null);
+  const [paymentEditStatus, setPaymentEditStatus] = useState<'paid' | 'unpaid' | 'partial'>('paid');
+  const [paymentEditDate, setPaymentEditDate] = useState(getLocalDateString());
+  const [paymentEditReceivedDate, setPaymentEditReceivedDate] = useState('');
+  const [paymentEditTerms, setPaymentEditTerms] = useState('');
+  const [paymentEditNotes, setPaymentEditNotes] = useState('');
+  const [paymentEditAmount, setPaymentEditAmount] = useState(0);
+  const [paymentEditMethod, setPaymentEditMethod] = useState<PaymentMethod>('Kredit');
+  const [depositFilter, setDepositFilter] = useState<'all' | ContainerDepositStatus>('all');
+  const [depositSearch, setDepositSearch] = useState('');
+  const [depositPage, setDepositPage] = useState(1);
+  const [depositModalOpen, setDepositModalOpen] = useState(false);
+  const [editingDeposit, setEditingDeposit] = useState<ContainerDeposit | null>(null);
+  const [depositForm, setDepositForm] = useState<{
+    jobId: string;
+    jobNo: string;
+    customerName: string;
+    containerSize: string;
+    shippingLine: string;
+    eta: string;
+    ajuNumber: string;
+    containerOrBlNo: string;
+    amount: number;
+    status: ContainerDepositStatus;
+    remarks: string;
+    notes: string;
+  }>({
+    jobId: '',
+    jobNo: '',
+    customerName: '',
+    containerSize: '20',
+    shippingLine: '',
+    eta: '',
+    ajuNumber: '',
+    containerOrBlNo: '',
+    amount: 0,
+    status: 'Belum Selesai',
+    remarks: '',
+    notes: '',
+  });
   const [salesPnlDate, setSalesPnlDate] = useState('');
   const [salesPnlMarginFilter, setSalesPnlMarginFilter] = useState<'all' | 'profit' | 'loss'>('all');
   const [salesPnlCustomerFilter, setSalesPnlCustomerFilter] = useState('all');
@@ -1028,9 +1047,12 @@ export const WorkflowWorkspace: React.FC = () => {
     }
   }, [prospectDraftLoadedKey, prospectDraftStorageKey, prospectForm]);
   const [cashForm, setCashForm] = useState(createCashForm);
-  const [cashReportMode, setCashReportMode] = useState<'daily' | 'monthly'>('daily');
+  const [cashReportMode, setCashReportMode] = useState<'monthly' | 'date-range' | 'daily'>('monthly');
   const [cashReportDate, setCashReportDate] = useState(getLocalDateString());
-  const [cashReportMonth, setCashReportMonth] = useState(getLocalDateString().slice(0, 7));
+  const [cashReportFromDate, setCashReportFromDate] = useState(`${getLocalDateString().slice(0, 7)}-01`);
+  const [cashReportToDate, setCashReportToDate] = useState(getLocalDateString());
+  const [cashReportFromMonth, setCashReportFromMonth] = useState(getLocalDateString().slice(0, 7));
+  const [cashReportToMonth, setCashReportToMonth] = useState(getLocalDateString().slice(0, 7));
   const [debitNoteForm, setDebitNoteForm] = useState<{
     jobId: string;
     debitNoteNo: string;
@@ -1943,17 +1965,6 @@ export const WorkflowWorkspace: React.FC = () => {
                     {incotermOptions.map((term) => <option key={term} value={term}>{term}</option>)}
                   </select>
                 </label>
-                <label className="space-y-1 text-xs font-semibold text-slate-600">
-                  Estimasi Modal / Cost (Rp)
-                  <input required min="0" type="number" value={quotationForm.totalCostEst} onChange={(event) => setQuotationForm({ ...quotationForm, totalCostEst: Number(event.target.value) })} className="w-full rounded border border-slate-300 px-3 py-2 text-sm" />
-                </label>
-<<<<<<< HEAD
-                <label className="space-y-1 text-xs font-semibold text-slate-600">
-                  Harga Jual / Selling (Rp)
-                  <input required min="1" type="number" value={quotationForm.totalSellingEst || ''} onChange={(event) => setQuotationForm({ ...quotationForm, totalSellingEst: Number(event.target.value) })} className="w-full rounded border border-slate-300 px-3 py-2 text-sm" />
-                </label>
-=======
->>>>>>> 738641bc5069b4368cb47ff30f8e8e399d9fa14f
               </div>
               <label className="block space-y-1 text-xs font-semibold text-slate-600">
                 Payment Conditions
@@ -1970,11 +1981,7 @@ export const WorkflowWorkspace: React.FC = () => {
           <div className="space-y-2">
             <div>
               <h4 className="text-sm font-bold text-slate-800">Rincian tarif</h4>
-<<<<<<< HEAD
-              <p className="text-[11px] text-slate-500">Isi mata uang dan tarif sesuai ukuran/jenis pengiriman. Selling Cost internal di atas dipakai untuk alur Job Order dan invoice, bukan dicetak sebagai total tarif.</p>
-=======
               <p className="text-[11px] text-slate-500">Isi mata uang dan tarif sesuai ukuran/jenis pengiriman. Nilai jual dan total invoice ditetapkan Admin Invoice saat membuat invoice.</p>
->>>>>>> 738641bc5069b4368cb47ff30f8e8e399d9fa14f
             </div>
             <QuotationRateEditor
               value={quotationForm.rateSections}
@@ -2037,15 +2044,11 @@ export const WorkflowWorkspace: React.FC = () => {
                     {quotation.workflowStage !== 'draft' && quotationStageLabels[quotation.workflowStage]}
                     <span>{quotation.workflowStage !== 'draft' && '· '}Revisi {quotation.revisionNumber}</span>
                   </p>
-<<<<<<< HEAD
-                  <p className="mt-1 text-xs font-semibold text-slate-700">Selling Cost: {currency(quotation.totalSellingEst)}</p>
-=======
                   <p className="mt-1 text-xs font-semibold text-slate-700">
                     {quotation.totalSellingEst > 0
                       ? currency(quotation.totalSellingEst)
                       : 'Harga ditentukan Admin Invoice saat pembuatan invoice'}
                   </p>
->>>>>>> 738641bc5069b4368cb47ff30f8e8e399d9fa14f
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     {quotation.workflowStage !== 'job_created' && (
                       <button
@@ -2109,11 +2112,6 @@ export const WorkflowWorkspace: React.FC = () => {
                     </select>
                     <input aria-label="Jenis layanan revisi" required value={revision.serviceType} onChange={(event) => setRevision({ ...revision, serviceType: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     <input aria-label="Deskripsi barang revisi" required value={revision.cargoDescription} onChange={(event) => setRevision({ ...revision, cargoDescription: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-<<<<<<< HEAD
-                    <input aria-label="Selling Cost revisi (Rp)" required min="1" type="number" value={revision.totalSellingEst} onChange={(event) => setRevision({ ...revision, totalSellingEst: Number(event.target.value) })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-=======
->>>>>>> 738641bc5069b4368cb47ff30f8e8e399d9fa14f
-                    <input aria-label="Estimasi biaya revisi" required min="0" type="number" value={revision.totalCostEst} onChange={(event) => setRevision({ ...revision, totalCostEst: Number(event.target.value) })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     <input aria-label="Berlaku sampai revisi" required type="date" value={revision.validUntil} onChange={(event) => setRevision({ ...revision, validUntil: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                   </div>
                   <QuotationRateEditor
@@ -2299,16 +2297,12 @@ export const WorkflowWorkspace: React.FC = () => {
                   <div className="min-w-[240px] flex-1">
                     <p className="text-sm font-bold text-slate-900">{quotation.quotationNo} · {quotation.customerName}</p>
                     <p className="mt-1 text-xs text-slate-600">{quotation.serviceType} · {quotation.origin} → {quotation.destination}</p>
-<<<<<<< HEAD
-                    <p className="mt-1 text-xs text-slate-600">Biaya auto-fill: <strong>{currency(quotation.totalCostEst)}</strong> · Selling Cost: <strong>{currency(quotation.totalSellingEst)}</strong></p>
-=======
                     <p className="mt-1 text-xs text-slate-600">
                       Biaya auto-fill: <strong>{currency(quotation.totalCostEst)}</strong>
                       {hasSellingEstimate
                         ? <> · Harga: <strong>{currency(quotation.totalSellingEst)}</strong></>
                         : ' · Harga jual ditetapkan Admin Invoice saat pembuatan invoice'}
                     </p>
->>>>>>> 738641bc5069b4368cb47ff30f8e8e399d9fa14f
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       {customer?.npwpVerified ? (
                         <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">Legalitas OK</span>
@@ -3234,19 +3228,12 @@ export const WorkflowWorkspace: React.FC = () => {
           const unpaidInvoices = invoices.filter((item) => item.outstandingBalance > 0);
           const currentMargin = getEstimatedBusinessGrossProfit();
           return [
-<<<<<<< HEAD
             { label: 'Business Monitoring', value: jobs.length, tab: 'business-monitoring', caption: 'Rekap shipment dan keuangan', detail: 'Buka Business Monitoring', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
             { label: 'Invoice belum lunas', value: unpaidInvoices.length, tab: 'business-monitoring', caption: 'Invoice masih memiliki saldo', detail: 'Ringkasan status pembayaran', icon: CreditCard, tone: 'bg-amber-50 text-amber-600' },
             { label: 'Riwayat Job Order', value: jobs.length, tab: 'job-history', caption: 'Job Order tercatat', detail: 'Lihat riwayat job', icon: BriefcaseBusiness, tone: 'bg-blue-50 text-blue-600' },
             { label: 'Data PNL', value: pnlReports.length, tab: 'pnl-data', caption: 'Laporan tersedia', detail: 'Buka data PNL', icon: BarChart3, tone: 'bg-blue-50 text-blue-600' },
             { label: 'Belum rekonsiliasi', value: vendorBills.filter((item) => !item.reconciled).length, tab: 'business-monitoring', caption: 'Tagihan vendor perlu diperiksa', detail: 'Ringkasan tagihan vendor', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
             { label: 'Laba Kotor (GP)', value: currency(currentMargin), tab: 'business-monitoring', focusColumn: 'AS', caption: 'Estimasi laba kotor pekerjaan', detail: 'Lihat total GP per job', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
-=======
-          { label: 'Invoice belum lunas', value: unpaidInvoices.length, tab: 'business-monitoring', caption: 'Invoice masih memiliki saldo', detail: 'Ringkasan status pembayaran', icon: CreditCard, tone: 'bg-amber-50 text-amber-600' },
-          { label: 'Data PNL', value: pnlReports.length, tab: 'business-monitoring', caption: 'Laporan tersedia', detail: 'Jumlah laporan tersimpan', icon: BarChart3, tone: 'bg-blue-50 text-blue-600' },
-          { label: 'Belum rekonsiliasi', value: vendorBills.filter((item) => !item.reconciled).length, tab: 'business-monitoring', caption: 'Tagihan vendor perlu diperiksa', detail: 'Ringkasan tagihan vendor', icon: FileText, tone: 'bg-slate-100 text-slate-600' },
-          { label: 'Laba Kotor (GP)', value: currency(currentMargin), tab: 'business-monitoring', focusColumn: 'AS', caption: 'Estimasi laba kotor pekerjaan', detail: 'Lihat total GP per job', icon: BarChart3, tone: 'bg-emerald-50 text-emerald-600' },
->>>>>>> 738641bc5069b4368cb47ff30f8e8e399d9fa14f
           ];
         }
         default:
@@ -4935,7 +4922,9 @@ export const WorkflowWorkspace: React.FC = () => {
                 <option value="paid">Lunas</option>
               </select>
             </label>
-            <span className="text-xs text-slate-500">Menampilkan {filteredAdminInvoices.length} dari {invoices.length} invoice</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-slate-500">Menampilkan {filteredAdminInvoices.length} dari {invoices.length} invoice</span>
+            </div>
           </div>
           {renderInvoiceAdditionalFilters()}
           {filteredAdminInvoices.length === 0
@@ -5681,6 +5670,546 @@ export const WorkflowWorkspace: React.FC = () => {
     );
   };
 
+  const renderOutstandingPaid = () => {
+    const searchTerm = outstandingPaidSearch.trim().toLocaleLowerCase('id');
+    const filteredInvoices = invoices
+      .filter((invoice) => {
+        const isPaid = invoice.outstandingBalance <= 0 || invoice.status === 'paid';
+        if (outstandingPaidFilter === 'paid' && !isPaid) return false;
+        if (outstandingPaidFilter === 'unpaid' && isPaid) return false;
+        if (!searchTerm) return true;
+        const breakdown = computeInvoiceMonitoringBreakdown(invoice, debitNotes, jobs);
+        return [
+          invoice.invoiceNo,
+          invoice.jobNo,
+          invoice.customerName,
+          breakdown.ajuNumber,
+          invoice.paymentTerms || '',
+          invoice.paymentNotes || '',
+        ].some((val) => val.toLocaleLowerCase('id').includes(searchTerm));
+      })
+      .sort((left, right) => (
+        getCreatedAtTimestamp(right.createdAt, right.issueDate)
+        - getCreatedAtTimestamp(left.createdAt, left.issueDate)
+      ));
+
+    const unpaidInvoices = invoices.filter((inv) => inv.outstandingBalance > 0 && inv.status !== 'paid');
+    const paidInvoices = invoices.filter((inv) => inv.outstandingBalance <= 0 || inv.status === 'paid');
+    const totalOutstanding = unpaidInvoices.reduce((sum, inv) => sum + inv.outstandingBalance, 0);
+    const totalPaid = paidInvoices.reduce((sum, inv) => sum + inv.totalSelling, 0);
+
+    const filteredTotals = filteredInvoices.reduce((acc, inv) => {
+      const b = computeInvoiceMonitoringBreakdown(inv, debitNotes, jobs);
+      acc.invoiceIdr += b.invoiceIdr;
+      acc.debitNoteIdr += b.debitNoteIdr;
+      acc.billingTotalIdr += b.billingTotalIdr;
+      return acc;
+    }, { invoiceIdr: 0, debitNoteIdr: 0, billingTotalIdr: 0 });
+
+    const pageCount = Math.max(1, Math.ceil(filteredInvoices.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentPage = Math.min(outstandingPaidPage, pageCount);
+    const visibleInvoices = filteredInvoices.slice(
+      (currentPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentPage * WORKSPACE_LIST_PAGE_SIZE,
+    );
+
+    const openPaymentModal = (invoice: Invoice) => {
+      const customer = customers.find((c) => c.companyName === invoice.customerName);
+      const isPaid = invoice.outstandingBalance <= 0 || invoice.status === 'paid';
+      setPaymentEditTarget(invoice);
+      setPaymentEditStatus(isPaid ? 'paid' : invoice.totalPaid > 0 ? 'partial' : 'paid');
+      setPaymentEditDate(invoice.paidDate || getLocalDateString());
+      setPaymentEditReceivedDate(invoice.billingReceivedDate || '');
+      setPaymentEditTerms(invoice.paymentTerms || customer?.creditTerms || '');
+      setPaymentEditNotes(invoice.paymentNotes || '');
+      setPaymentEditAmount(invoice.totalPaid > 0 ? invoice.totalPaid : invoice.totalSelling);
+      setPaymentEditMethod(invoice.paymentMethod || 'Kredit');
+    };
+
+    return (
+      <div className="space-y-5">
+        <section className="grid gap-3 sm:grid-cols-3" aria-label="Ringkasan Outstanding & Paid">
+          {[
+            {
+              label: 'Total Invoice',
+              value: invoices.length,
+              detail: `${paidInvoices.length} lunas · ${unpaidInvoices.length} belum lunas`,
+              icon: FileText,
+              tone: 'bg-blue-50 text-blue-600',
+            },
+            {
+              label: 'Outstanding (Belum Lunas)',
+              value: currency(totalOutstanding),
+              detail: `${unpaidInvoices.length} invoice masih tertunggak`,
+              icon: Clock3,
+              tone: 'bg-amber-50 text-amber-700',
+            },
+            {
+              label: 'Paid (Sudah Lunas)',
+              value: currency(totalPaid),
+              detail: `${paidInvoices.length} invoice telah dibayar lunas`,
+              icon: CheckCircle2,
+              tone: 'bg-emerald-50 text-emerald-600',
+            },
+          ].map(({ label, value, detail, icon: Icon, tone }) => (
+            <div key={label} className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-xs font-bold text-slate-600">{label}</p>
+                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tone}`}>
+                  <Icon className="h-5 w-5" />
+                </span>
+              </div>
+              <p className="mt-2 break-words text-2xl font-black leading-tight text-slate-900">{value}</p>
+              <p className="mt-1 text-xs text-slate-500">{detail}</p>
+            </div>
+          ))}
+        </section>
+
+        <Panel
+          title="OUTSTANDING MONITORING — HOPELMAR Logistics"
+          subtitle="Format sesuai template Excel OUTSTANDING MONITORING.xlsx (sheet Outstanding & Paid) dengan rincian Invoice IDR, Debit Note IDR, Billing Total IDR, Received Date, Term, Due Date, Paid Date, dan Notes."
+        >
+          <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap gap-1 rounded-lg border border-slate-200 p-1 text-xs">
+              {([
+                ['all', `Semua (${invoices.length})`],
+                ['unpaid', `Belum Lunas / Outstanding (${unpaidInvoices.length})`],
+                ['paid', `Lunas / Paid (${paidInvoices.length})`],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setOutstandingPaidFilter(key);
+                    setOutstandingPaidPage(1);
+                  }}
+                  className={`rounded-md px-3 py-1.5 font-bold transition ${
+                    outstandingPaidFilter === key
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="relative min-w-[240px] flex-1 sm:max-w-xs">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={outstandingPaidSearch}
+                  onChange={(e) => {
+                    setOutstandingPaidSearch(e.target.value);
+                    setOutstandingPaidPage(1);
+                  }}
+                  placeholder="Cari Customer, No. Invoice, AJU..."
+                  className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-xs"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => exportOutstandingMonitoringExcel({
+                  invoices: filteredInvoices,
+                  debitNotes,
+                  jobs,
+                  containerDeposits,
+                })}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" /> Export Excel
+              </button>
+            </div>
+          </div>
+
+          {filteredInvoices.length === 0 ? (
+            <EmptyState>
+              {invoices.length === 0
+                ? 'Belum ada invoice yang dibuat.'
+                : 'Tidak ada invoice yang cocok dengan filter atau pencarian.'}
+            </EmptyState>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full min-w-[1380px] text-left text-[11px]">
+                <thead>
+                  <tr className="border-b bg-slate-100 text-slate-700">
+                    <th className="p-2.5 text-center font-bold">No</th>
+                    <th className="p-2.5 font-bold">CUSTOMER NAME</th>
+                    <th className="p-2.5 font-bold">INVOICE NUMBER</th>
+                    <th className="p-2.5 font-bold">AJU NUMBER</th>
+                    <th className="p-2.5 text-right font-bold">INVOICE IDR</th>
+                    <th className="p-2.5 text-right font-bold">DEBIT NOTE IDR</th>
+                    <th className="p-2.5 text-right font-bold">BILLING TOTAL IDR</th>
+                    <th className="p-2.5 font-bold">BILLING DATE</th>
+                    <th className="p-2.5 font-bold">BILLING RECEIVED DATE</th>
+                    <th className="p-2.5 text-center font-bold">TERM OF PAYMENT</th>
+                    <th className="p-2.5 font-bold">DUE DATE</th>
+                    <th className="p-2.5 font-bold">PAID DATE</th>
+                    <th className="p-2.5 font-bold">NOTES</th>
+                    <th className="p-2.5 text-right font-bold">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleInvoices.map((invoice, idx) => {
+                    const customer = customers.find((c) => c.companyName === invoice.customerName);
+                    const breakdown = computeInvoiceMonitoringBreakdown(invoice, debitNotes, jobs);
+                    const termLabel = invoice.paymentTerms || customer?.creditTerms || invoice.paymentMethod || '-';
+                    const isPaid = invoice.outstandingBalance <= 0 || invoice.status === 'paid';
+                    const isPartial = !isPaid && invoice.totalPaid > 0;
+                    const overdue = !isPaid && isInvoiceOverdue(invoice.dueDate, invoice.outstandingBalance);
+                    const rowNumber = (currentPage - 1) * WORKSPACE_LIST_PAGE_SIZE + idx + 1;
+
+                    return (
+                      <tr key={invoice.id} className="transition-colors hover:bg-slate-50/70">
+                        <td className="p-2.5 text-center font-medium text-slate-500">{rowNumber}</td>
+                        <td className="p-2.5 font-semibold text-slate-900">{invoice.customerName}</td>
+                        <td className="p-2.5 font-bold text-red-700 whitespace-nowrap">{invoice.invoiceNo}</td>
+                        <td className="p-2.5 font-mono text-[10px] text-slate-600">{breakdown.ajuNumber || '-'}</td>
+                        <td className="p-2.5 text-right font-mono text-slate-800 whitespace-nowrap">{currency(breakdown.invoiceIdr)}</td>
+                        <td className="p-2.5 text-right font-mono text-slate-700 whitespace-nowrap">{breakdown.debitNoteIdr > 0 ? currency(breakdown.debitNoteIdr) : '-'}</td>
+                        <td className="p-2.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                          <div>{currency(breakdown.billingTotalIdr)}</div>
+                          {!isPaid && invoice.totalPaid > 0 && (
+                            <div className="mt-0.5 text-[10px] text-rose-600">
+                              Sisa {currency(invoice.outstandingBalance)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2.5 whitespace-nowrap text-slate-600">{formatDisplayDateId(invoice.sentDate || invoice.issueDate)}</td>
+                        <td className="p-2.5 whitespace-nowrap text-slate-600">{invoice.billingReceivedDate ? formatDisplayDateId(invoice.billingReceivedDate) : '-'}</td>
+                        <td className="p-2.5 text-center whitespace-nowrap text-slate-700">{termLabel}</td>
+                        <td className={`p-2.5 whitespace-nowrap font-medium ${overdue ? 'font-bold text-rose-700' : 'text-slate-700'}`}>
+                          {formatDisplayDateId(invoice.dueDate)}
+                        </td>
+                        <td className="p-2.5 whitespace-nowrap">
+                          {isPaid ? (
+                            <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                              {invoice.paidDate ? formatDisplayDateId(invoice.paidDate) : 'Lunas'}
+                            </span>
+                          ) : (
+                            <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              isPartial
+                                ? 'bg-amber-50 text-amber-800'
+                                : overdue
+                                  ? 'bg-rose-50 text-rose-700'
+                                  : 'bg-slate-100 text-slate-700'
+                            }`}>
+                              {isPartial ? 'Sebagian' : 'Belum Lunas'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-slate-600">{invoice.paymentNotes || '-'}</td>
+                        <td className="p-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => openPaymentModal(invoice)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                          >
+                            <Pencil className="h-3 w-3" /> Update
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-slate-300 bg-slate-50 font-bold text-slate-900">
+                    <td colSpan={4} className="p-2.5 text-right uppercase">Total ({filteredInvoices.length} invoice)</td>
+                    <td className="p-2.5 text-right font-mono whitespace-nowrap">{currency(filteredTotals.invoiceIdr)}</td>
+                    <td className="p-2.5 text-right font-mono whitespace-nowrap">{currency(filteredTotals.debitNoteIdr)}</td>
+                    <td className="p-2.5 text-right font-mono whitespace-nowrap text-red-700">{currency(filteredTotals.billingTotalIdr)}</td>
+                    <td colSpan={7} />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+
+          <PaginationControls
+            page={currentPage}
+            pageCount={pageCount}
+            totalItems={filteredInvoices.length}
+            pageSize={WORKSPACE_LIST_PAGE_SIZE}
+            itemLabel="invoice"
+            onPageChange={setOutstandingPaidPage}
+          />
+        </Panel>
+      </div>
+    );
+  };
+
+  const renderContainerDeposits = () => {
+    const searchTerm = depositSearch.trim().toLocaleLowerCase('id');
+    const filteredDeposits = containerDeposits
+      .filter((item) => {
+        if (depositFilter !== 'all' && item.status !== depositFilter) return false;
+        if (!searchTerm) return true;
+        return [
+          item.jobNo,
+          item.customerName,
+          item.containerSize || '',
+          item.shippingLine || '',
+          item.ajuNumber || '',
+          item.containerOrBlNo,
+          item.remarks || '',
+          item.notes || '',
+        ].some((val) => val.toLocaleLowerCase('id').includes(searchTerm));
+      })
+      .sort((left, right) => (
+        getCreatedAtTimestamp(right.createdAt) - getCreatedAtTimestamp(left.createdAt)
+      ));
+
+    const pendingDeposits = containerDeposits.filter((d) => d.status === 'Belum Selesai');
+    const completedDeposits = containerDeposits.filter((d) => d.status === 'Selesai/Kembali');
+    const pendingAmount = pendingDeposits.reduce((sum, d) => sum + d.amount, 0);
+    const completedAmount = completedDeposits.reduce((sum, d) => sum + d.amount, 0);
+    const filteredTotalAmount = filteredDeposits.reduce((sum, d) => sum + d.amount, 0);
+
+    const pageCount = Math.max(1, Math.ceil(filteredDeposits.length / WORKSPACE_LIST_PAGE_SIZE));
+    const currentPage = Math.min(depositPage, pageCount);
+    const visibleDeposits = filteredDeposits.slice(
+      (currentPage - 1) * WORKSPACE_LIST_PAGE_SIZE,
+      currentPage * WORKSPACE_LIST_PAGE_SIZE,
+    );
+
+    const openCreateDeposit = () => {
+      setEditingDeposit(null);
+      setDepositForm({
+        jobId: '',
+        jobNo: '',
+        customerName: '',
+        containerSize: '20',
+        shippingLine: '',
+        eta: '',
+        ajuNumber: '',
+        containerOrBlNo: '',
+        amount: 0,
+        status: 'Belum Selesai',
+        remarks: '',
+        notes: '',
+      });
+      setDepositModalOpen(true);
+    };
+
+    const openEditDeposit = (deposit: ContainerDeposit) => {
+      setEditingDeposit(deposit);
+      setDepositForm({
+        jobId: deposit.jobId || '',
+        jobNo: deposit.jobNo,
+        customerName: deposit.customerName,
+        containerSize: deposit.containerSize || deposit.containerOrBlNo || '',
+        shippingLine: deposit.shippingLine || '',
+        eta: deposit.eta || '',
+        ajuNumber: deposit.ajuNumber || '',
+        containerOrBlNo: deposit.containerOrBlNo,
+        amount: deposit.amount,
+        status: deposit.status,
+        remarks: deposit.remarks || deposit.notes || '',
+        notes: deposit.notes || deposit.remarks || '',
+      });
+      setDepositModalOpen(true);
+    };
+
+    return (
+      <div className="space-y-5">
+        <section className="grid gap-3 sm:grid-cols-3" aria-label="Ringkasan Deposit Container">
+          {[
+            {
+              label: 'Total Data Deposit',
+              value: containerDeposits.length,
+              detail: `${pendingDeposits.length} belum selesai · ${completedDeposits.length} lunas/kembali`,
+              icon: Package,
+              tone: 'bg-blue-50 text-blue-600',
+            },
+            {
+              label: 'Belum Selesai',
+              value: currency(pendingAmount),
+              detail: `${pendingDeposits.length} kontainer masih tertahan`,
+              icon: Clock3,
+              tone: 'bg-amber-50 text-amber-700',
+            },
+            {
+              label: 'Lunas / Kembali',
+              value: currency(completedAmount),
+              detail: `${completedDeposits.length} deposit sudah kembali`,
+              icon: CheckCircle2,
+              tone: 'bg-emerald-50 text-emerald-600',
+            },
+          ].map(({ label, value, detail, icon: Icon, tone }) => (
+            <div key={label} className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-xs font-bold text-slate-600">{label}</p>
+                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tone}`}>
+                  <Icon className="h-5 w-5" />
+                </span>
+              </div>
+              <p className="mt-2 break-words text-2xl font-black leading-tight text-slate-900">{value}</p>
+              <p className="mt-1 text-xs text-slate-500">{detail}</p>
+            </div>
+          ))}
+        </section>
+
+        <Panel
+          title="Deposit Container (Jaminan Kon)"
+          subtitle="Format sesuai template Excel OUTSTANDING MONITORING.xlsx (sheet Jaminan Kon): Ukuran/Qty, Nama Perusahaan, Pelayaran, ETA, No AJU, Jaminan, Ket, dan Status."
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1 rounded-lg border border-slate-200 p-1 text-xs">
+              {([
+                ['all', `Semua (${containerDeposits.length})`],
+                ['Belum Selesai', `Belum Selesai (${pendingDeposits.length})`],
+                ['Selesai/Kembali', `Lunas / Kembali (${completedDeposits.length})`],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setDepositFilter(key);
+                    setDepositPage(1);
+                  }}
+                  className={`rounded-md px-3 py-1.5 font-bold transition ${
+                    depositFilter === key
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="relative min-w-[220px]">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={depositSearch}
+                  onChange={(e) => {
+                    setDepositSearch(e.target.value);
+                    setDepositPage(1);
+                  }}
+                  placeholder="Cari Perusahaan, Pelayaran, No AJU..."
+                  className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-xs"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => exportOutstandingMonitoringExcel({
+                  invoices,
+                  debitNotes,
+                  jobs,
+                  containerDeposits: filteredDeposits,
+                })}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" /> Export Excel
+              </button>
+              <button
+                type="button"
+                onClick={openCreateDeposit}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-red-800"
+              >
+                <Plus className="h-3.5 w-3.5" /> + Tambah Data Deposit
+              </button>
+            </div>
+          </div>
+
+          {filteredDeposits.length === 0 ? (
+            <EmptyState>
+              {containerDeposits.length === 0
+                ? 'Belum ada data deposit kontainer yang dicatat.'
+                : 'Tidak ada data deposit kontainer yang cocok dengan filter atau pencarian.'}
+            </EmptyState>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full min-w-[1040px] text-left text-xs">
+                <thead>
+                  <tr className="border-b bg-slate-100 text-slate-700">
+                    <th className="p-3 text-center font-bold">UKURAN / QTY</th>
+                    <th className="p-3 font-bold">NAMA PERUSAHAAN</th>
+                    <th className="p-3 font-bold">PELAYARAN</th>
+                    <th className="p-3 font-bold">ETA</th>
+                    <th className="p-3 font-bold">NO AJU</th>
+                    <th className="p-3 text-right font-bold">JAMINAN</th>
+                    <th className="p-3 font-bold">KET</th>
+                    <th className="p-3 font-bold">STATUS</th>
+                    <th className="p-3 text-right font-bold">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleDeposits.map((deposit) => (
+                    <tr key={deposit.id} className="transition-colors hover:bg-slate-50/70">
+                      <td className="p-3 text-center font-bold text-slate-800">{deposit.containerSize || deposit.containerOrBlNo || '-'}</td>
+                      <td className="p-3 font-semibold text-slate-900">{deposit.customerName}</td>
+                      <td className="p-3 font-medium text-slate-700">{deposit.shippingLine || '-'}</td>
+                      <td className="p-3 whitespace-nowrap text-slate-600">{deposit.eta ? formatDisplayDateId(deposit.eta) : '-'}</td>
+                      <td className="p-3 font-mono text-[11px] text-slate-600">{deposit.ajuNumber || deposit.jobNo || '-'}</td>
+                      <td className="p-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">{currency(deposit.amount)}</td>
+                      <td className="p-3 text-slate-600">{deposit.remarks || deposit.notes || '-'}</td>
+                      <td className="p-3">
+                        <span className={`inline-flex rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                          deposit.status === 'Selesai/Kembali'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-amber-50 text-amber-800'
+                        }`}>
+                          {deposit.status === 'Selesai/Kembali' ? 'LUNAS' : 'BELUM SELESAI'}
+                        </span>
+                      </td>
+                      <td className="p-3">
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextStatus: ContainerDepositStatus = deposit.status === 'Belum Selesai'
+                                ? 'Selesai/Kembali'
+                                : 'Belum Selesai';
+                              if (runAction(() => updateContainerDeposit(deposit.id, { status: nextStatus }))) {
+                                setSuccessMessage(`Status deposit ${deposit.customerName} diubah menjadi ${nextStatus === 'Selesai/Kembali' ? 'LUNAS' : 'BELUM SELESAI'}.`);
+                              }
+                            }}
+                            className={`rounded-lg px-2.5 py-1.5 font-bold ${
+                              deposit.status === 'Belum Selesai'
+                                ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                                : 'border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                            }`}
+                          >
+                            {deposit.status === 'Belum Selesai' ? 'Tandai Lunas' : 'Buka Kembali'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditDeposit(deposit)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50"
+                          >
+                            <Pencil className="h-3 w-3" /> Edit
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-slate-300 bg-slate-50 font-bold text-slate-900">
+                    <td colSpan={5} className="p-3 text-right uppercase">Total Jaminan ({filteredDeposits.length} data)</td>
+                    <td className="p-3 text-right font-mono text-red-700 whitespace-nowrap">{currency(filteredTotalAmount)}</td>
+                    <td colSpan={3} />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+
+          <PaginationControls
+            page={currentPage}
+            pageCount={pageCount}
+            totalItems={filteredDeposits.length}
+            pageSize={WORKSPACE_LIST_PAGE_SIZE}
+            itemLabel="deposit kontainer"
+            onPageChange={setDepositPage}
+          />
+        </Panel>
+      </div>
+    );
+  };
+
   const renderAccountingInvoices = () => {
     const overdueCount = invoices.filter((invoice) => isInvoiceOverdue(invoice.dueDate, invoice.outstandingBalance)).length;
     const unpaidCount = invoices.filter((invoice) => invoice.outstandingBalance > 0).length;
@@ -5713,8 +6242,7 @@ export const WorkflowWorkspace: React.FC = () => {
         {invoices.length > 0 && (
           <button
             type="button"
-            onClick={() => downloadCsv(
-              `invoice-report-${new Date().toISOString().slice(0, 10)}.csv`,
+            onClick={() => downloadExcel(
               ['Invoice No', 'Customer', 'Job No', 'Terbit', 'Jatuh Tempo', 'Total Selling', 'Sudah Dibayar', 'Belum Lunas', 'Status', 'Pengiriman'],
               filteredInvoices.map((inv) => [
                 inv.invoiceNo,
@@ -5728,10 +6256,15 @@ export const WorkflowWorkspace: React.FC = () => {
                 isInvoiceOverdue(inv.dueDate, inv.outstandingBalance) ? 'Jatuh Tempo' : inv.status,
                 inv.deliveryStatus === 'sent' ? 'Terkirim' : 'Belum dikirim',
               ]),
+              {
+                title: 'LAPORAN INVOICE',
+                sheetName: 'Invoice',
+                fileName: `invoice-report-${new Date().toISOString().slice(0, 10)}.xlsx`,
+              },
             )}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-white px-4 py-2.5 text-sm font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50"
           >
-            <Download className="h-3.5 w-3.5" /> Export CSV
+            <FileSpreadsheet className="h-4 w-4" /> Export Excel (.xlsx)
           </button>
         )}
       </div>
@@ -5778,9 +6311,25 @@ export const WorkflowWorkspace: React.FC = () => {
     const formTotal = cashForm.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
     const datedEntries = pettyCashEntries.map((entry) => ({ entry, date: getExpenseDate(entry) }));
     const undatedEntries = datedEntries.filter(({ date }) => !date);
-    const reportEntries = datedEntries.filter(({ date }) => (
-      date && (cashReportMode === 'daily' ? date === cashReportDate : date.startsWith(cashReportMonth))
-    ));
+    const hasInvalidRange = (
+      (cashReportMode === 'monthly' && Boolean(cashReportFromMonth && cashReportToMonth && cashReportFromMonth > cashReportToMonth))
+      || (cashReportMode === 'date-range' && Boolean(cashReportFromDate && cashReportToDate && cashReportFromDate > cashReportToDate))
+    );
+    const reportEntries = hasInvalidRange
+      ? []
+      : datedEntries.filter(({ date }) => {
+          if (!date) return false;
+          if (cashReportMode === 'daily') return date === cashReportDate;
+          if (cashReportMode === 'date-range') {
+            if (cashReportFromDate && date < cashReportFromDate) return false;
+            if (cashReportToDate && date > cashReportToDate) return false;
+            return true;
+          }
+          const monthKey = date.slice(0, 7);
+          if (cashReportFromMonth && monthKey < cashReportFromMonth) return false;
+          if (cashReportToMonth && monthKey > cashReportToMonth) return false;
+          return true;
+        });
     const reportDebitTotal = reportEntries
       .filter(({ entry }) => entry.entryType === 'debit')
       .reduce((sum, { entry }) => sum + entry.amount, 0);
@@ -5788,14 +6337,21 @@ export const WorkflowWorkspace: React.FC = () => {
       .filter(({ entry }) => entry.entryType !== 'debit')
       .reduce((sum, { entry }) => sum + entry.amount, 0);
     const reportBalance = reportDebitTotal - reportKreditTotal;
+    const formatMonthRangeLabel = () => {
+      const startMonth = cashReportFromMonth || cashReportToMonth;
+      const endMonth = cashReportToMonth || cashReportFromMonth;
+      if (!startMonth || !endMonth) return 'Semua Periode';
+      const [sy, sm] = startMonth.split('-').map(Number);
+      const [ey, em] = endMonth.split('-').map(Number);
+      const firstDay = new Date(sy, sm - 1, 1);
+      const lastDay = new Date(ey, em, 0);
+      return `01 ${firstDay.toLocaleDateString('id-ID', { month: 'long', year: sy !== ey ? 'numeric' : undefined })} - ${String(lastDay.getDate()).padStart(2, '0')} ${lastDay.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })}`;
+    };
     const periodLabel = cashReportMode === 'daily'
       ? formatExpenseDate(cashReportDate)
-      : (() => {
-          const [y, m] = cashReportMonth.split('-').map(Number);
-          const firstDay = new Date(y, m - 1, 1);
-          const lastDay = new Date(y, m, 0);
-          return `01 ${firstDay.toLocaleDateString('id-ID', { month: 'long' })} - ${String(lastDay.getDate()).padStart(2, '0')} ${lastDay.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })}`;
-        })();
+      : cashReportMode === 'date-range'
+        ? `${cashReportFromDate ? formatDisplayDateId(cashReportFromDate) : '...'} - ${cashReportToDate ? formatDisplayDateId(cashReportToDate) : '...'}`
+        : formatMonthRangeLabel();
     const entriesByDate = reportEntries.reduce<Record<string, PettyCashEntry[]>>((groups, { entry, date }) => {
       groups[date] = [...(groups[date] || []), entry];
       return groups;
@@ -5950,57 +6506,114 @@ export const WorkflowWorkspace: React.FC = () => {
           </div>
         </form>
         <section className="rounded-xl border border-slate-200 p-4 sm:p-5">
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] xl:items-end">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div className="min-w-0">
               <h3 className="text-sm font-bold text-slate-900">Laporan Kas Kecil</h3>
-              <p className="mt-1 text-xs text-slate-500">Lihat rincian per hari atau rekap bulanan, lalu cetak PDF atau unduh Excel sesuai format laporan.</p>
+              <p className="mt-1 text-xs text-slate-500">
+                Filter berdasarkan rentang bulan, rentang tanggal, atau harian, lalu klik Export PDF atau Export Excel (.xlsx).
+              </p>
             </div>
-            <div className="grid grid-cols-2 gap-2 xl:grid-cols-4">
-              <label className="min-w-0 text-xs font-semibold text-slate-600">
-                Periode
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="min-w-[140px] text-xs font-semibold text-slate-600">
+                Mode Filter
                 <select
                   value={cashReportMode}
-                  onChange={(event) => setCashReportMode(event.target.value as 'daily' | 'monthly')}
-                  className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                  onChange={(event) => setCashReportMode(event.target.value as 'monthly' | 'date-range' | 'daily')}
+                  className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold"
                 >
+                  <option value="monthly">Bulan / Rentang Bulan</option>
+                  <option value="date-range">Rentang Tanggal</option>
                   <option value="daily">Harian</option>
-                  <option value="monthly">Bulanan</option>
                 </select>
               </label>
-              <label className="min-w-0 text-xs font-semibold text-slate-600">
-                {cashReportMode === 'daily' ? 'Pilih tanggal' : 'Pilih bulan'}
-                <input
-                  type={cashReportMode === 'daily' ? 'date' : 'month'}
-                  value={cashReportMode === 'daily' ? cashReportDate : cashReportMonth}
-                  onChange={(event) => {
-                    if (cashReportMode === 'daily') setCashReportDate(event.target.value);
-                    else setCashReportMonth(event.target.value);
-                  }}
-                  className="mt-1 block h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm"
-                />
-              </label>
+              {cashReportMode === 'monthly' && (
+                <>
+                  <label className="text-xs font-semibold text-slate-600">
+                    Dari Bulan
+                    <input
+                      type="month"
+                      value={cashReportFromMonth}
+                      max={cashReportToMonth || undefined}
+                      onChange={(event) => setCashReportFromMonth(event.target.value)}
+                      className="mt-1 block h-10 rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                    />
+                  </label>
+                  <label className="text-xs font-semibold text-slate-600">
+                    Sampai Bulan
+                    <input
+                      type="month"
+                      value={cashReportToMonth}
+                      min={cashReportFromMonth || undefined}
+                      onChange={(event) => setCashReportToMonth(event.target.value)}
+                      className="mt-1 block h-10 rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                    />
+                  </label>
+                </>
+              )}
+              {cashReportMode === 'date-range' && (
+                <>
+                  <label className="text-xs font-semibold text-slate-600">
+                    Dari Tanggal
+                    <input
+                      type="date"
+                      value={cashReportFromDate}
+                      max={cashReportToDate || undefined}
+                      onChange={(event) => setCashReportFromDate(event.target.value)}
+                      className="mt-1 block h-10 rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                    />
+                  </label>
+                  <label className="text-xs font-semibold text-slate-600">
+                    Sampai Tanggal
+                    <input
+                      type="date"
+                      value={cashReportToDate}
+                      min={cashReportFromDate || undefined}
+                      onChange={(event) => setCashReportToDate(event.target.value)}
+                      className="mt-1 block h-10 rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                    />
+                  </label>
+                </>
+              )}
+              {cashReportMode === 'daily' && (
+                <label className="text-xs font-semibold text-slate-600">
+                  Pilih Tanggal
+                  <input
+                    type="date"
+                    value={cashReportDate}
+                    onChange={(event) => setCashReportDate(event.target.value)}
+                    className="mt-1 block h-10 rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                  />
+                </label>
+              )}
               <button
                 type="button"
+                disabled={hasInvalidRange}
                 onClick={() => runAction(() => printPettyCashReport(
                   reportEntries.map(({ entry }) => entry),
                   periodLabel,
                 ))}
-                className="mt-auto inline-flex h-10 w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-700 px-2 text-[11px] font-bold text-white hover:bg-red-800 sm:text-xs"
+                className="inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-700 px-3.5 text-xs font-bold text-white transition hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <Printer className="h-3.5 w-3.5" /> Cetak Laporan Atasan
+                <Printer className="h-3.5 w-3.5" /> Export PDF
               </button>
               <button
                 type="button"
+                disabled={hasInvalidRange}
                 onClick={() => runAction(() => downloadPettyCashExcel(
                   reportEntries.map(({ entry }) => entry),
                   periodLabel,
                 ))}
-                className="mt-auto inline-flex h-10 w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 sm:text-xs"
+                className="inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <FileSpreadsheet className="h-3.5 w-3.5" /> Download Excel (.xls)
+                <FileSpreadsheet className="h-3.5 w-3.5" /> Export Excel
               </button>
             </div>
           </div>
+          {hasInvalidRange && (
+            <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+              Rentang awal tidak boleh lebih besar daripada rentang akhir.
+            </p>
+          )}
           <div className="mt-4 grid auto-rows-fr gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="flex h-full min-h-[88px] flex-col justify-between rounded-xl border border-emerald-100 bg-emerald-50 p-3.5">
               <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">Total Debit (Masuk)</p>
@@ -6091,6 +6704,14 @@ export const WorkflowWorkspace: React.FC = () => {
                   </article>
                 );
               })}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
+                <span className="font-bold text-slate-700">Ringkasan Periode ({periodLabel})</span>
+                <div className="flex flex-wrap items-center gap-4">
+                  <span className="text-slate-600">Total Debit: <strong className="text-emerald-700">{currency(reportDebitTotal)}</strong></span>
+                  <span className="text-slate-600">Total Pengeluaran: <strong className="text-rose-700">{currency(reportKreditTotal)}</strong></span>
+                  <span className="text-slate-600">Sisa Saldo: <strong className="text-slate-900">{currency(reportBalance)}</strong></span>
+                </div>
+              </div>
             </div>
           )}
           {undatedEntries.length > 0 && (
@@ -6450,8 +7071,7 @@ export const WorkflowWorkspace: React.FC = () => {
         {workflowJobs.length > 0 && (
           <button
             type="button"
-            onClick={() => downloadCsv(
-              `margin-pnl-${new Date().toISOString().slice(0, 10)}.csv`,
+            onClick={() => downloadExcel(
               ['Job No', 'Customer', 'Service', 'Revenue (Rp)', 'Cost (Rp)', 'Sumber Cost', 'Margin (Rp)'],
               workflowJobs.map((job) => {
                 const revenue = job.sellingPrice + job.additionalCost + debitNotes
@@ -6471,11 +7091,16 @@ export const WorkflowWorkspace: React.FC = () => {
                   revenue - cost,
                 ];
               }),
+              {
+                title: 'LAPORAN MARGIN & PNL',
+                sheetName: 'Margin PNL',
+                fileName: `margin-pnl-${new Date().toISOString().slice(0, 10)}.xlsx`,
+              },
             )}
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-gradient-to-r from-emerald-50 to-teal-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700 shadow-sm transition-all hover:-translate-y-0.5 hover:border-emerald-300 hover:from-emerald-100 hover:to-teal-100 hover:shadow active:translate-y-0"
           >
-            <Download className="h-3.5 w-3.5 text-emerald-600" />
-            <span>Export Margin CSV</span>
+            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+            <span>Export Excel (.xlsx)</span>
           </button>
         )}
       </div>
@@ -6522,131 +7147,7 @@ export const WorkflowWorkspace: React.FC = () => {
     );
   };
 
-<<<<<<< HEAD
   const renderBusinessMonitoring = () => <BusinessMonitoringPage />;
-=======
-  const renderBusinessMonitoring = () => {
-    const businessRows = businessMonitoringRows;
-    const exportWorkbook = async () => {
-      setBusinessExportError('');
-      setBusinessExporting(true);
-      try {
-        await downloadBusinessMonitoringExcel(businessRows);
-      } catch (caught) {
-        setBusinessExportError(caught instanceof Error ? caught.message : 'Gagal membuat file Excel.');
-      } finally {
-        setBusinessExporting(false);
-      }
-    };
-
-    return (
-      <Panel
-        title="Business Monitoring"
-        subtitle="Format tabel mengikuti workbook Business Monitoring. Rumus total biaya, total income, GP, dan persentase ikut disertakan pada file XLSX."
-      >
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-500">
-            {businessRows.length} job · Data biaya yang tersimpan sebagai total ditandai sumbernya pada kolom NOTE.
-          </div>
-          <button
-            type="button"
-            onClick={() => void exportWorkbook()}
-            disabled={businessExporting}
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60"
-          >
-            <FileSpreadsheet className="h-4 w-4" />
-            {businessExporting ? 'Menyiapkan XLSX...' : 'Download XLSX'}
-          </button>
-        </div>
-        {businessExportError && (
-          <p role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-            Gagal mengekspor workbook: {businessExportError}
-          </p>
-        )}
-        {businessRows.length === 0 ? <EmptyState>Belum ada Job Order untuk ditampilkan.</EmptyState> : (
-          <div className="overflow-auto rounded-lg border border-slate-200">
-            <table className="min-w-[4200px] border-collapse text-left text-[10px]">
-              <thead className="sticky top-0 z-10 bg-slate-100 text-slate-700">
-                <tr>
-                  {BUSINESS_INFO_COLUMNS.map((label, index) => (
-                    <th
-                      key={`info-${index}`}
-                      id={`business-column-${excelColumnName(index + 1)}`}
-                      rowSpan={2}
-                      className="border border-slate-300 px-2 py-2 text-center font-bold"
-                    >
-                      {label || <span className="sr-only">Ukuran</span>}
-                    </th>
-                  ))}
-                  <th rowSpan={2} aria-hidden="true" className="border border-slate-300 px-2 py-2" />
-                  <th rowSpan={2} aria-hidden="true" className="border border-slate-300 px-2 py-2" />
-                  <th id="business-column-N" colSpan={BUSINESS_COST_COLUMNS.length - 2} className="border border-slate-300 px-2 py-2 text-center font-bold">COST</th>
-                  <th id="business-column-AL" rowSpan={2} className="border border-slate-300 px-2 py-2 text-center font-bold">{BUSINESS_RESULT_COLUMNS[0]}</th>
-                  <th id="business-column-AM" colSpan={3} className="border border-slate-300 px-2 py-2 text-center font-bold">INCOME</th>
-                  {BUSINESS_RESULT_COLUMNS.slice(4).map((label, index) => {
-                    const columnNumber = 42 + index;
-                    return (
-                      <th
-                        key={`result-${label}`}
-                        id={`business-column-${excelColumnName(columnNumber)}`}
-                        rowSpan={2}
-                        className="border border-slate-300 px-2 py-2 text-center font-bold"
-                      >
-                        {label}
-                      </th>
-                    );
-                  })}
-                </tr>
-                <tr>
-                  {BUSINESS_COST_COLUMNS.map((label, index) => (
-                    <th
-                      key={`cost-${label}`}
-                      id={`business-column-${excelColumnName(12 + index)}`}
-                      className="border border-slate-300 px-2 py-2 text-center font-bold"
-                    >
-                      {label}
-                    </th>
-                  ))}
-                  {BUSINESS_RESULT_COLUMNS.slice(1, 4).map((label, index) => (
-                    <th
-                      key={`income-${label}`}
-                      id={`business-column-${excelColumnName(39 + index)}`}
-                      className="border border-slate-300 px-2 py-2 text-center font-bold"
-                    >
-                      {label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {businessRows.map((row) => (
-                  <tr key={row.jobNo} className="odd:bg-white even:bg-slate-50">
-                    {getBusinessMonitoringCells(row).map((value, index) => {
-                      const isCurrency = index >= 11 && index <= 44;
-                      const displayValue = isCurrency
-                        ? Number(value) === 0 ? '—' : currency(Number(value))
-                        : index === 46
-                          ? `${Number(value).toFixed(2)}%`
-                          : value === '' ? '—' : String(value);
-                      return (
-                        <td
-                          key={`${row.jobNo}-${index}`}
-                          className={`border border-slate-200 px-2 py-2 ${isCurrency ? 'text-right' : 'text-left'} ${index === 37 || index === 41 || index === 44 ? 'font-bold' : ''}`}
-                        >
-                          {displayValue}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-    );
-  };
->>>>>>> 738641bc5069b4368cb47ff30f8e8e399d9fa14f
 
   const renderJobOrderHistory = () => {
     const searchTerm = jobHistorySearch.trim().toLowerCase();
@@ -6765,8 +7266,7 @@ export const WorkflowWorkspace: React.FC = () => {
             {historyJobs.length > 0 && (
               <button
                 type="button"
-                onClick={() => downloadCsv(
-                  `job-order-history-${new Date().toISOString().slice(0, 10)}.csv`,
+                onClick={() => downloadExcel(
                   ['Job Number', 'Tanggal', 'Customer', 'Layanan', 'Asal', 'Tujuan', 'Mode', 'Status', 'Invoice', 'Sisa Tagihan'],
                   historyJobs.map((job) => {
                     const inv = invoices.find((item) => item.jobId === job.id);
@@ -6783,10 +7283,15 @@ export const WorkflowWorkspace: React.FC = () => {
                       inv ? inv.outstandingBalance : 0,
                     ];
                   }),
+                  {
+                    title: 'RIWAYAT JOB ORDER',
+                    sheetName: 'Job Order',
+                    fileName: `job-order-history-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                  },
                 )}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-white px-4 py-2.5 text-sm font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50"
               >
-                <Download className="h-3.5 w-3.5" /> Export CSV
+                <FileSpreadsheet className="h-4 w-4" /> Export Excel (.xlsx)
               </button>
             )}
           </div>
@@ -6939,6 +7444,8 @@ export const WorkflowWorkspace: React.FC = () => {
     exim: renderExim,
     soa: renderSoa,
     debitNotes: renderAdmin,
+    outstandingPaid: renderOutstandingPaid,
+    containerDeposits: renderContainerDeposits,
     businessMonitoring: renderBusinessMonitoring,
     pettyCash: renderPettyCash,
     invoicing: renderAdmin,
@@ -7547,15 +8054,11 @@ export const WorkflowWorkspace: React.FC = () => {
                 <div>
                   <p className="text-[10px] font-bold uppercase text-slate-500">Estimasi Awal</p>
                   <p className="mt-1 text-slate-700">Cost: <strong>{currency(quotationToIssue.totalCostEst)}</strong></p>
-<<<<<<< HEAD
-                  <p className="mt-0.5 text-slate-700">Selling Cost: <strong>{currency(quotationToIssue.totalSellingEst)}</strong></p>
-=======
                   <p className="mt-0.5 text-slate-700">
                     {hasSellingEstimate
                       ? <>Harga jual: <strong>{currency(quotationToIssue.totalSellingEst)}</strong></>
                       : 'Harga jual ditetapkan Admin Invoice saat pembuatan invoice.'}
                   </p>
->>>>>>> 738641bc5069b4368cb47ff30f8e8e399d9fa14f
                 </div>
                 <div className="sm:col-span-2">
                   <p className="text-[10px] font-bold uppercase text-slate-500">Legalitas</p>
@@ -7720,6 +8223,325 @@ export const WorkflowWorkspace: React.FC = () => {
             />
           );
         })()}
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(paymentEditTarget)}
+        onClose={() => setPaymentEditTarget(null)}
+        title={paymentEditTarget ? `Perbarui Pembayaran · ${paymentEditTarget.invoiceNo}` : 'Perbarui Pembayaran'}
+        maxWidth="md"
+      >
+        {paymentEditTarget && (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (runAction(() => updateInvoicePaymentRecord(paymentEditTarget.id, {
+                status: paymentEditStatus,
+                paidDate: paymentEditStatus === 'unpaid' ? '' : paymentEditDate,
+                billingReceivedDate: paymentEditReceivedDate,
+                paymentTerms: paymentEditTerms,
+                paymentNotes: paymentEditNotes,
+                amountPaid: paymentEditStatus === 'partial' ? paymentEditAmount : undefined,
+                paymentMethod: paymentEditMethod,
+              }))) {
+                setSuccessMessage(`Status pembayaran ${paymentEditTarget.invoiceNo} berhasil diperbarui.`);
+                setPaymentEditTarget(null);
+              }
+            }}
+            className="space-y-4 text-xs"
+          >
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <p className="font-bold text-slate-900">{paymentEditTarget.invoiceNo} · {paymentEditTarget.customerName}</p>
+              <p className="mt-1 text-slate-600">
+                JO NO: <strong>{paymentEditTarget.jobNo}</strong> · Total Tagihan: <strong>{currency(paymentEditTarget.totalSelling)}</strong>
+              </p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="font-semibold text-slate-700">
+                Status Pembayaran
+                <select
+                  value={paymentEditStatus}
+                  onChange={(e) => {
+                    const next = e.target.value as 'paid' | 'unpaid' | 'partial';
+                    setPaymentEditStatus(next);
+                    if (next === 'paid' && !paymentEditDate) setPaymentEditDate(getLocalDateString());
+                  }}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold"
+                >
+                  <option value="paid">Lunas (Paid)</option>
+                  <option value="partial">Dibayar Sebagian</option>
+                  <option value="unpaid">Belum Lunas (Outstanding)</option>
+                </select>
+              </label>
+              <label className="font-semibold text-slate-700">
+                Metode Pembayaran
+                <select
+                  value={paymentEditMethod}
+                  onChange={(e) => setPaymentEditMethod(e.target.value as PaymentMethod)}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                >
+                  <option value="Kredit">Kredit</option>
+                  <option value="COD">COD</option>
+                </select>
+              </label>
+            </div>
+            {paymentEditStatus === 'partial' && (
+              <label className="block font-semibold text-slate-700">
+                Nominal Sudah Dibayar (Rp)
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  max={Math.max(1, paymentEditTarget.totalSelling - 1)}
+                  value={paymentEditAmount || ''}
+                  onChange={(e) => setPaymentEditAmount(Number(e.target.value))}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                />
+              </label>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="font-semibold text-slate-700">
+                Billing Received Date
+                <input
+                  type="date"
+                  value={paymentEditReceivedDate}
+                  onChange={(e) => setPaymentEditReceivedDate(e.target.value)}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </label>
+              <label className="font-semibold text-slate-700">
+                Term of Payment
+                <input
+                  value={paymentEditTerms}
+                  onChange={(e) => setPaymentEditTerms(e.target.value)}
+                  placeholder="Contoh: 14 Hari / 21 Hari / 30 Hari"
+                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </label>
+            </div>
+            {paymentEditStatus !== 'unpaid' && (
+              <label className="block font-semibold text-slate-700">
+                Paid Date (Tanggal Pembayaran)
+                <input
+                  required={paymentEditStatus === 'paid'}
+                  type="date"
+                  value={paymentEditDate}
+                  onChange={(e) => setPaymentEditDate(e.target.value)}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </label>
+            )}
+            <label className="block font-semibold text-slate-700">
+              Notes
+              <textarea
+                rows={2}
+                value={paymentEditNotes}
+                onChange={(e) => setPaymentEditNotes(e.target.value)}
+                placeholder="Catatan monitoring pembayaran..."
+                className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setPaymentEditTarget(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-red-700 px-4 py-2 font-bold text-white hover:bg-red-800"
+              >
+                Simpan Pembayaran
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <Modal
+        isOpen={depositModalOpen}
+        onClose={() => setDepositModalOpen(false)}
+        title={editingDeposit ? `Edit Deposit Container · ${editingDeposit.jobNo}` : 'Tambah Data Deposit Container'}
+        maxWidth="lg"
+      >
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            const ok = editingDeposit
+              ? runAction(() => updateContainerDeposit(editingDeposit.id, {
+                  jobNo: depositForm.jobNo,
+                  customerName: depositForm.customerName,
+                  containerSize: depositForm.containerSize,
+                  shippingLine: depositForm.shippingLine,
+                  eta: depositForm.eta,
+                  ajuNumber: depositForm.ajuNumber,
+                  containerOrBlNo: depositForm.containerOrBlNo || depositForm.containerSize,
+                  amount: depositForm.amount,
+                  status: depositForm.status,
+                  remarks: depositForm.remarks,
+                  notes: depositForm.remarks || depositForm.notes,
+                }))
+              : runAction(() => addContainerDeposit({
+                  jobId: depositForm.jobId || undefined,
+                  jobNo: depositForm.jobNo || depositForm.ajuNumber || '-',
+                  customerName: depositForm.customerName,
+                  containerSize: depositForm.containerSize,
+                  shippingLine: depositForm.shippingLine,
+                  eta: depositForm.eta,
+                  ajuNumber: depositForm.ajuNumber,
+                  containerOrBlNo: depositForm.containerOrBlNo || depositForm.containerSize || '-',
+                  amount: depositForm.amount,
+                  status: depositForm.status,
+                  remarks: depositForm.remarks,
+                  notes: depositForm.remarks || depositForm.notes,
+                }));
+            if (ok) {
+              setSuccessMessage(editingDeposit
+                ? `Data deposit kontainer ${depositForm.customerName} berhasil diperbarui.`
+                : `Data deposit kontainer ${depositForm.customerName} berhasil ditambahkan.`);
+              setDepositModalOpen(false);
+            }
+          }}
+          className="space-y-4 text-xs"
+        >
+          {!editingDeposit && jobs.length > 0 && (
+            <label className="block font-semibold text-slate-700">
+              Pilih dari Job Order (opsional)
+              <select
+                value={depositForm.jobId}
+                onChange={(e) => {
+                  const jobId = e.target.value;
+                  const picked = jobs.find((j) => j.id === jobId);
+                  setDepositForm((prev) => ({
+                    ...prev,
+                    jobId,
+                    jobNo: picked ? picked.jobNo : prev.jobNo,
+                    customerName: picked ? picked.customerName : prev.customerName,
+                    ajuNumber: picked ? (picked.pibAjuNo || prev.ajuNumber) : prev.ajuNumber,
+                    eta: picked ? (picked.eta || prev.eta) : prev.eta,
+                    containerOrBlNo: picked
+                      ? [picked.containerNo, picked.blNumber].filter((v) => v && v !== 'TBD').join(' / ')
+                      : prev.containerOrBlNo,
+                  }));
+                }}
+                className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+              >
+                <option value="">Isi manual / pilih Job Order...</option>
+                {jobs.map((j) => (
+                  <option key={j.id} value={j.id}>{j.jobNo} · {j.customerName}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="font-semibold text-slate-700">
+              Ukuran / Qty Kontainer
+              <input
+                value={depositForm.containerSize}
+                onChange={(e) => setDepositForm((prev) => ({ ...prev, containerSize: e.target.value }))}
+                placeholder="Contoh: 20 atau 16 x 20"
+                className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              Nama Perusahaan (Customer) *
+              <input
+                required
+                value={depositForm.customerName}
+                onChange={(e) => setDepositForm((prev) => ({ ...prev, customerName: e.target.value }))}
+                placeholder="Nama PT / Customer"
+                className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              Pelayaran
+              <input
+                value={depositForm.shippingLine}
+                onChange={(e) => setDepositForm((prev) => ({ ...prev, shippingLine: e.target.value }))}
+                placeholder="Contoh: MAP, BL, WLI, AGL, EGL"
+                className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              ETA
+              <input
+                type="date"
+                value={depositForm.eta}
+                onChange={(e) => setDepositForm((prev) => ({ ...prev, eta: e.target.value }))}
+                className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              No AJU
+              <input
+                value={depositForm.ajuNumber}
+                onChange={(e) => setDepositForm((prev) => ({ ...prev, ajuNumber: e.target.value }))}
+                placeholder="000020HOP..."
+                className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              Jaminan (Rp) *
+              <input
+                required
+                min="1"
+                step="1"
+                type="number"
+                value={depositForm.amount || ''}
+                onChange={(e) => setDepositForm((prev) => ({ ...prev, amount: Number(e.target.value) }))}
+                placeholder="0"
+                className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-right font-mono text-xs"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              JO NO (Opsional)
+              <input
+                value={depositForm.jobNo}
+                onChange={(e) => setDepositForm((prev) => ({ ...prev, jobNo: e.target.value }))}
+                placeholder="Contoh: HPL-2026-0001"
+                className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              Status
+              <select
+                value={depositForm.status}
+                onChange={(e) => setDepositForm((prev) => ({ ...prev, status: e.target.value as ContainerDepositStatus }))}
+                className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold"
+              >
+                <option value="Belum Selesai">BELUM SELESAI</option>
+                <option value="Selesai/Kembali">LUNAS</option>
+              </select>
+            </label>
+          </div>
+          <label className="block font-semibold text-slate-700">
+            KET (Keterangan)
+            <textarea
+              rows={2}
+              value={depositForm.remarks}
+              onChange={(e) => setDepositForm((prev) => ({ ...prev, remarks: e.target.value, notes: e.target.value }))}
+              placeholder="Contoh: MASUK 29 APR 25, POTONG LOLO 473,735, PROSES, BELUM LENGKAP..."
+              className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+          </label>
+          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              onClick={() => setDepositModalOpen(false)}
+              className="rounded-lg border border-slate-200 px-4 py-2 font-bold text-slate-700 hover:bg-slate-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-red-700 px-4 py-2 font-bold text-white hover:bg-red-800"
+            >
+              {editingDeposit ? 'Simpan Perubahan' : 'Simpan Data Deposit'}
+            </button>
+          </div>
+        </form>
       </Modal>
 
       <Modal

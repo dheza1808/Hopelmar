@@ -11,6 +11,8 @@ import {
   ClipboardList,
   FolderOpen,
   ReceiptText,
+  CreditCard,
+  Package,
   Wallet,
   History,
   LogOut
@@ -52,6 +54,8 @@ export const roleNavItems: Record<
     { id: 'billing', label: 'Billing/Invoice', icon: ReceiptText },
     { id: 'debit-notes', label: 'Debit Note', icon: FileText },
     { id: 'soa', label: 'SOA', icon: FileText },
+    { id: 'outstanding-paid', label: 'Outstanding & Paid', icon: CreditCard },
+    { id: 'deposit-container', label: 'Deposit Container', icon: Package },
     { id: 'petty-cash', label: 'Pengeluaran Operasional', icon: Wallet },
   ],
 

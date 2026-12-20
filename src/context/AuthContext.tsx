@@ -2,6 +2,8 @@ import React, { createContext, Dispatch, SetStateAction, useContext, useEffect, 
 import {
   AssignedJob,
   BankAccountKey,
+  ContainerDeposit,
+  ContainerDepositStatus,
   CustomerAccount,
   DebitNote,
   DebitNoteLineItem,
@@ -92,6 +94,7 @@ interface AuthContextType {
   procurementRequests: ProcurementRequest[];
   pettyCashEntries: PettyCashEntry[];
   debitNotes: DebitNote[];
+  containerDeposits: ContainerDeposit[];
   activityLogs: JobActivityLog[];
   selectedCustomerId: string | null;
   setSelectedCustomerId: (id: string | null) => void;
@@ -108,6 +111,18 @@ interface AuthContextType {
   updateQuotationDetails: (quotationId: string, updates: Pick<Quotation, 'customerId' | 'customerName' | 'customerType' | 'salesPic' | 'rfqNo' | 'incoterm' | 'origin' | 'destination' | 'serviceType' | 'cargoDescription' | 'totalSellingEst' | 'totalCostEst' | 'validUntil' | 'paymentTerms' | 'notes' | 'rateSections'> & Partial<Pick<Quotation, 'quotationNo'>>, action?: 'keep' | 'draft' | 'send_to_support') => void;
   sendQuotationToSupport: (quotationId: string) => void;
   updateInvoiceStatus: (invoiceId: string, amountPaid: number, paymentMethod: PaymentMethod) => void;
+  updateInvoicePaymentRecord: (
+    invoiceId: string,
+    updates: {
+      status: 'paid' | 'unpaid' | 'partial';
+      paidDate?: string;
+      billingReceivedDate?: string;
+      paymentTerms?: string;
+      paymentNotes?: string;
+      amountPaid?: number;
+      paymentMethod?: PaymentMethod;
+    },
+  ) => void;
   recordCustomerApproval: (quotationId: string) => void;
   requestQuotationRevision: (quotationId: string) => void;
   reviseQuotation: (quotationId: string, revision: Pick<Quotation, 'serviceType' | 'cargoDescription' | 'totalSellingEst' | 'totalCostEst' | 'validUntil' | 'rfqNo' | 'incoterm' | 'rateSections'>) => void;
@@ -155,6 +170,11 @@ interface AuthContextType {
       bankAccountKey?: BankAccountKey;
       items?: DebitNoteLineItem[];
     },
+  ) => void;
+  addContainerDeposit: (data: Omit<ContainerDeposit, 'id' | 'createdAt'>) => void;
+  updateContainerDeposit: (
+    depositId: string,
+    updates: Partial<Pick<ContainerDeposit, 'jobNo' | 'customerName' | 'containerSize' | 'shippingLine' | 'eta' | 'ajuNumber' | 'containerOrBlNo' | 'amount' | 'status' | 'remarks' | 'notes'>>,
   ) => void;
 }
 
@@ -271,6 +291,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [procurementRequests, setProcurementRequests] = usePersistentState<ProcurementRequest[]>('procurement-requests', []);
   const [pettyCashEntries, setPettyCashEntries] = usePersistentState<PettyCashEntry[]>('petty-cash', []);
   const [debitNotes, setDebitNotes] = usePersistentState<DebitNote[]>('debit-notes', []);
+  const [containerDeposits, setContainerDeposits] = usePersistentState<ContainerDeposit[]>('container-deposits', []);
   const [activityLogs, setActivityLogs] = usePersistentState<JobActivityLog[]>('activity-logs', []);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const resolvedUserId = useRef<string | null>(null);
@@ -290,6 +311,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     procurementRequests,
     pettyCashEntries,
     debitNotes,
+    containerDeposits,
   });
   localWorkflowState.current = {
     customers,
@@ -304,6 +326,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     procurementRequests,
     pettyCashEntries,
     debitNotes,
+    containerDeposits,
   };
 
   useEffect(() => {
@@ -424,7 +447,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (type === 'pnl_report') return userRole === 'accounting';
       if (type === 'vendor' || type === 'vendor_bill') return userRole === 'sales_support';
       if (type === 'field_task') return userRole === 'exim';
-      if (type === 'procurement_request' || type === 'petty_cash' || type === 'debit_note') {
+      if (type === 'procurement_request' || type === 'petty_cash' || type === 'debit_note' || type === 'container_deposit') {
         return userRole === 'admin_invoice';
       }
       return type === 'job' && userRole !== 'bod';
@@ -464,6 +487,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             .map((item) => ({ record_type: 'petty_cash', record_id: item.id, payload: item })),
           ...local.debitNotes.filter((item) => canWrite('debit_note') && !remoteKeys.has(recordKey('debit_note', item.id)))
             .map((item) => ({ record_type: 'debit_note', record_id: item.id, payload: item })),
+          ...local.containerDeposits.filter((item) => canWrite('container_deposit') && !remoteKeys.has(recordKey('container_deposit', item.id)))
+            .map((item) => ({ record_type: 'container_deposit', record_id: item.id, payload: item })),
         ];
 
         if (seedRows.length) {
@@ -520,6 +545,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const cloudDebitNotes = (data || [])
           .filter((record) => record.record_type === 'debit_note')
           .map((record) => record.payload as DebitNote);
+        const cloudContainerDeposits = (data || [])
+          .filter((record) => record.record_type === 'container_deposit')
+          .map((record) => record.payload as ContainerDeposit);
 
         const mergeById = <T extends { id: string }>(localItems: T[], cloudItems: T[]) => {
           const merged = new Map(localItems.map((item) => [item.id, item]));
@@ -538,6 +566,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const mergedProcurementRequests = mergeById(local.procurementRequests, cloudProcurementRequests);
         const mergedPettyCashEntries = mergeById(local.pettyCashEntries, cloudPettyCashEntries);
         const mergedDebitNotes = mergeById(local.debitNotes, cloudDebitNotes);
+        const mergedContainerDeposits = mergeById(local.containerDeposits, cloudContainerDeposits);
 
         workflowSnapshot.current.clear();
         mergedCustomers.forEach((item) => workflowSnapshot.current.set(recordKey('customer', item.id), JSON.stringify(item)));
@@ -552,6 +581,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         mergedProcurementRequests.forEach((item) => workflowSnapshot.current.set(recordKey('procurement_request', item.id), JSON.stringify(item)));
         mergedPettyCashEntries.forEach((item) => workflowSnapshot.current.set(recordKey('petty_cash', item.id), JSON.stringify(item)));
         mergedDebitNotes.forEach((item) => workflowSnapshot.current.set(recordKey('debit_note', item.id), JSON.stringify(item)));
+        mergedContainerDeposits.forEach((item) => workflowSnapshot.current.set(recordKey('container_deposit', item.id), JSON.stringify(item)));
         setCustomers(mergedCustomers);
         setQuotations(mergedQuotations);
         setJobs(mergedJobs);
@@ -564,6 +594,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setProcurementRequests(mergedProcurementRequests);
         setPettyCashEntries(mergedPettyCashEntries);
         setDebitNotes(mergedDebitNotes);
+        setContainerDeposits(mergedContainerDeposits);
         workflowReady.current = true;
         setAuthError(null);
         setWorkflowLoading(false);
@@ -606,6 +637,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setPettyCashEntries((items) => mergeById(items, [payload as PettyCashEntry]));
             } else if (record.record_type === 'debit_note') {
               setDebitNotes((items) => mergeById(items, [payload as DebitNote]));
+            } else if (record.record_type === 'container_deposit') {
+              setContainerDeposits((items) => mergeById(items, [payload as ContainerDeposit]));
             }
           })
           .subscribe((status) => {
@@ -654,6 +687,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...procurementRequests.map((item) => ({ type: 'procurement_request', id: item.id, payload: item })),
       ...pettyCashEntries.map((item) => ({ type: 'petty_cash', id: item.id, payload: item })),
       ...debitNotes.map((item) => ({ type: 'debit_note', id: item.id, payload: item })),
+      ...containerDeposits.map((item) => ({ type: 'container_deposit', id: item.id, payload: item })),
     ];
     const changed = records.filter((record) => (
       workflowSnapshot.current.get(`${record.type}:${record.id}`) !== JSON.stringify(record.payload)
@@ -677,6 +711,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'procurement_request',
         'petty_cash',
         'debit_note',
+        'container_deposit',
       ]) {
         const batch = changed.filter((record) => record.type === type);
         if (!batch.length) continue;
@@ -718,6 +753,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     user?.id,
     vendorBills,
     vendors,
+    containerDeposits,
   ]);
 
   const login = async (username: string, password: string) => {
@@ -1753,9 +1789,141 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         totalPaid,
         outstandingBalance,
         paymentMethod,
+        paidDate: outstandingBalance === 0 ? (invoice.paidDate || toIsoDate()) : invoice.paidDate,
         status: outstandingBalance === 0 ? 'paid' : totalPaid > 0 ? 'partial' : 'unpaid',
       };
     }));
+  };
+
+  const updateInvoicePaymentRecord = (
+    invoiceId: string,
+    updates: {
+      status: 'paid' | 'unpaid' | 'partial';
+      paidDate?: string;
+      billingReceivedDate?: string;
+      paymentTerms?: string;
+      paymentNotes?: string;
+      amountPaid?: number;
+      paymentMethod?: PaymentMethod;
+    },
+  ) => {
+    const invoice = invoices.find((item) => item.id === invoiceId);
+    if (!invoice) throw new Error('Invoice tidak ditemukan.');
+
+    let nextTotalPaid = invoice.totalPaid;
+    if (updates.status === 'paid') {
+      nextTotalPaid = invoice.totalSelling;
+    } else if (updates.status === 'unpaid') {
+      nextTotalPaid = 0;
+    } else {
+      const parsedAmount = Number(updates.amountPaid ?? invoice.totalPaid);
+      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount >= invoice.totalSelling) {
+        throw new Error('Nominal dibayar sebagian harus lebih dari 0 dan kurang dari total tagihan.');
+      }
+      nextTotalPaid = parsedAmount;
+    }
+
+    const nextOutstanding = Math.max(0, invoice.totalSelling - nextTotalPaid);
+    const nextStatus = nextOutstanding === 0 ? 'paid' : nextTotalPaid > 0 ? 'partial' : 'unpaid';
+    const nextPaidDate = nextStatus === 'paid'
+      ? (updates.paidDate?.trim() || toIsoDate())
+      : (updates.paidDate?.trim() || '');
+    const nextBillingReceivedDate = updates.billingReceivedDate !== undefined
+      ? updates.billingReceivedDate.trim()
+      : (invoice.billingReceivedDate || '');
+    const nextPaymentTerms = updates.paymentTerms !== undefined
+      ? updates.paymentTerms.trim()
+      : (invoice.paymentTerms || '');
+    const nextPaymentNotes = updates.paymentNotes !== undefined
+      ? updates.paymentNotes.trim()
+      : (invoice.paymentNotes || '');
+
+    setInvoices((prev) => prev.map((item) => (
+      item.id === invoiceId
+        ? {
+            ...item,
+            totalPaid: nextTotalPaid,
+            outstandingBalance: nextOutstanding,
+            status: nextStatus,
+            paidDate: nextPaidDate || undefined,
+            billingReceivedDate: nextBillingReceivedDate || undefined,
+            paymentTerms: nextPaymentTerms || undefined,
+            paymentNotes: nextPaymentNotes || undefined,
+            paymentMethod: updates.paymentMethod ?? item.paymentMethod,
+          }
+        : item
+    )));
+
+    logActivity(
+      invoice.jobId,
+      invoice.jobNo,
+      `Memperbarui status pembayaran ${invoice.invoiceNo} menjadi ${nextStatus === 'paid' ? `Lunas (${nextPaidDate})` : nextStatus === 'partial' ? 'Dibayar Sebagian' : 'Belum Lunas'}`,
+    );
+  };
+
+  const addContainerDeposit = (data: Omit<ContainerDeposit, 'id' | 'createdAt'>) => {
+    const jobNo = data.jobNo.trim();
+    const customerName = data.customerName.trim();
+    const containerSize = data.containerSize?.trim() || '';
+    const shippingLine = data.shippingLine?.trim() || '';
+    const eta = data.eta?.trim() || '';
+    const ajuNumber = data.ajuNumber?.trim() || '';
+    const containerOrBlNo = data.containerOrBlNo.trim() || containerSize || shippingLine || '-';
+    const amount = Number(data.amount);
+    if (!customerName) {
+      throw new Error('Nama Perusahaan (Customer) wajib diisi.');
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Nominal jaminan / deposit harus lebih besar dari nol.');
+    }
+    const status: ContainerDepositStatus = data.status === 'Selesai/Kembali' ? 'Selesai/Kembali' : 'Belum Selesai';
+    const nowIso = new Date().toISOString();
+    setContainerDeposits((prev) => [{
+      id: `dep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      jobId: data.jobId,
+      jobNo: jobNo || ajuNumber || '-',
+      customerName,
+      containerSize: containerSize || undefined,
+      shippingLine: shippingLine || undefined,
+      eta: eta || undefined,
+      ajuNumber: ajuNumber || undefined,
+      containerOrBlNo,
+      amount,
+      status,
+      remarks: data.remarks?.trim() || data.notes?.trim() || '',
+      notes: data.notes?.trim() || data.remarks?.trim() || '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }, ...prev]);
+  };
+
+  const updateContainerDeposit = (
+    depositId: string,
+    updates: Partial<Pick<ContainerDeposit, 'jobNo' | 'customerName' | 'containerSize' | 'shippingLine' | 'eta' | 'ajuNumber' | 'containerOrBlNo' | 'amount' | 'status' | 'remarks' | 'notes'>>,
+  ) => {
+    const existing = containerDeposits.find((item) => item.id === depositId);
+    if (!existing) throw new Error('Data deposit kontainer tidak ditemukan.');
+    if (updates.amount !== undefined && (!Number.isFinite(updates.amount) || updates.amount <= 0)) {
+      throw new Error('Nominal deposit harus lebih besar dari nol.');
+    }
+    setContainerDeposits((prev) => prev.map((item) => (
+      item.id === depositId
+        ? {
+            ...item,
+            ...updates,
+            jobNo: updates.jobNo !== undefined ? updates.jobNo.trim() : item.jobNo,
+            customerName: updates.customerName !== undefined ? updates.customerName.trim() : item.customerName,
+            containerSize: updates.containerSize !== undefined ? (updates.containerSize.trim() || undefined) : item.containerSize,
+            shippingLine: updates.shippingLine !== undefined ? (updates.shippingLine.trim() || undefined) : item.shippingLine,
+            eta: updates.eta !== undefined ? (updates.eta.trim() || undefined) : item.eta,
+            ajuNumber: updates.ajuNumber !== undefined ? (updates.ajuNumber.trim() || undefined) : item.ajuNumber,
+            containerOrBlNo: updates.containerOrBlNo !== undefined ? updates.containerOrBlNo.trim() : item.containerOrBlNo,
+            remarks: updates.remarks !== undefined ? updates.remarks.trim() : item.remarks,
+            notes: updates.notes !== undefined ? updates.notes.trim() : item.notes,
+            updatedAt: new Date().toISOString(),
+          }
+        : item
+    )));
   };
 
   return (
@@ -1779,6 +1947,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         procurementRequests,
         pettyCashEntries,
         debitNotes,
+        containerDeposits,
         activityLogs,
         selectedCustomerId,
         setSelectedCustomerId,
@@ -1793,6 +1962,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateQuotationDetails,
         sendQuotationToSupport,
         updateInvoiceStatus,
+        updateInvoicePaymentRecord,
         recordCustomerApproval,
         requestQuotationRevision,
         reviseQuotation,
@@ -1818,6 +1988,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         addProcurementRequest,
         addPettyCashEntry,
         addDebitNote,
+        addContainerDeposit,
+        updateContainerDeposit,
       }}
     >
       {children}

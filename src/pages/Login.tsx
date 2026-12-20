@@ -1,9 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Shield, KeyRound, Eye, EyeOff, ArrowRight } from 'lucide-react';
 import hopelmarLogo from '../../assets/hopelmar-logo.jpeg';
 import shipBackground from '../../assets/hopelmar-login-ship.png';
-import { clearLastSubmittedFormDraft, installFormDraftPersistence } from '../lib/formDrafts';
+import { clearStoredFormDraft } from '../lib/formDrafts';
 
 export const Login: React.FC = () => {
   const { login, authError } = useAuth();
@@ -13,12 +13,9 @@ export const Login: React.FC = () => {
   const [rememberMe, setRememberMe] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [formDraftNotice, setFormDraftNotice] = useState('');
-  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!containerRef.current) return;
-    return installFormDraftPersistence(containerRef.current, 'login', 'login', setFormDraftNotice);
+    clearStoredFormDraft('login', 'login', 'login');
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -28,7 +25,6 @@ export const Login: React.FC = () => {
 
     try {
       await login(username, password);
-      clearLastSubmittedFormDraft();
     } catch (error) {
       setLoginError(
         error instanceof Error ? error.message : 'Username atau password salah! Silakan coba lagi.'
@@ -39,7 +35,7 @@ export const Login: React.FC = () => {
   };
 
   return (
-    <div ref={containerRef} className="min-h-screen bg-slate-100 flex flex-col justify-center items-center p-4 relative overflow-hidden font-['Plus_Jakarta_Sans',sans-serif]">
+    <div className="min-h-screen bg-slate-100 flex flex-col justify-center items-center p-4 relative overflow-hidden font-['Plus_Jakarta_Sans',sans-serif]">
       <img
         src={shipBackground}
         alt=""
@@ -71,12 +67,7 @@ export const Login: React.FC = () => {
         </div>
 
         {/* Login Form */}
-        {formDraftNotice && (
-          <div role="status" className="mb-4 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
-            {formDraftNotice}
-          </div>
-        )}
-        <form data-draft-key="login" onSubmit={handleSubmit} className="space-y-4">
+        <form autoComplete="off" onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-[11px] font-bold text-slate-700 font-mono uppercase tracking-wider mb-1.5">
               USERNAME
@@ -90,7 +81,7 @@ export const Login: React.FC = () => {
               </span>
               <input
                 type="text"
-                autoComplete="username"
+                autoComplete="off"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="username"
@@ -112,7 +103,7 @@ export const Login: React.FC = () => {
               </span>
               <input
                 type={showPassword ? 'text' : 'password'}
-                autoComplete="current-password"
+                autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••••••"

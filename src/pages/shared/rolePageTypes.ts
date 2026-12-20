@@ -15,6 +15,8 @@ export interface RolePageViews {
   businessMonitoring: () => ReactNode;
   soa: () => ReactNode;
   debitNotes: () => ReactNode;
+  outstandingPaid: () => ReactNode;
+  containerDeposits: () => ReactNode;
   pettyCash: () => ReactNode;
   invoicing: () => ReactNode;
   accountingInvoices: () => ReactNode;

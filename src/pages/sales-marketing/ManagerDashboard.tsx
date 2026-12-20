@@ -3,6 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { StatCard } from '../../components/shared/StatCard';
 import { StatusBadge } from '../../components/shared/StatusBadge';
 import { Modal } from '../../components/shared/Modal';
+import { downloadExcel } from '../../lib/exportBusinessMonitoringExcel';
 import { 
   TrendingUp, 
   Briefcase, 
@@ -10,7 +11,6 @@ import {
   DollarSign, 
   PieChart, 
   FileSpreadsheet, 
-  Download, 
   ShieldCheck, 
   CheckCircle, 
   AlertCircle 
@@ -29,26 +29,22 @@ export const ManagerDashboard: React.FC = () => {
   const totalOutstanding = invoices.reduce((acc, curr) => acc + curr.outstandingBalance, 0);
 
   const handleDownloadReport = () => {
-    // Generate simple CSV download for Management Report (SKPL-WF-31)
     const headers = ['No Job', 'Customer', 'Layanan', 'Selling (IDR)', 'Costing (IDR)', 'Margin (IDR)', 'Status'];
-    const rows = jobs.map(j => [
+    const rows = jobs.map((j) => [
       j.jobNo,
-      `"${j.customerName}"`,
-      `"${j.serviceType}"`,
+      j.customerName,
+      j.serviceType,
       j.sellingPrice,
       j.costingTotal,
       j.margin,
-      j.status
+      j.status,
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Hopelmar_Management_Report_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadExcel(headers, rows, {
+      title: 'LAPORAN MANAJEMEN',
+      sheetName: 'Laporan Manajemen',
+      fileName: `Hopelmar_Management_Report_${new Date().toISOString().split('T')[0]}.xlsx`,
+    });
 
     setDownloadSuccess(true);
     setTimeout(() => setDownloadSuccess(false), 4000);
@@ -74,15 +70,15 @@ export const ManagerDashboard: React.FC = () => {
           onClick={handleDownloadReport}
           className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-xs font-bold text-white shadow-md shadow-purple-600/20 flex items-center gap-2 transition cursor-pointer self-start sm:self-auto"
         >
-          <Download className="w-4 h-4" />
-          <span>Download Laporan Manajemen (WF-31)</span>
+          <FileSpreadsheet className="w-4 h-4" />
+          <span>Download Excel Manajemen (.xlsx)</span>
         </button>
       </div>
 
       {downloadSuccess && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-center gap-2">
           <CheckCircle className="w-4 h-4 text-emerald-600" />
-          <span>Laporan berhasil diunduh dalam format data spreadsheet (CSV) untuk evaluasi manajemen.</span>
+          <span>Laporan Excel berhasil diunduh untuk evaluasi manajemen.</span>
         </div>
       )}
 

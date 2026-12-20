@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { CustomerAccount } from '../../types';
 import { Modal } from '../../components/shared/Modal';
-import { 
-  Download, 
+import { downloadExcel } from '../../lib/exportBusinessMonitoringExcel';
+import {
+  FileSpreadsheet,
   Plus, 
   Search, 
   RotateCcw, 
@@ -91,9 +92,43 @@ export const CustomerList: React.FC<CustomerListProps> = ({ onSelectCustomer }) 
         </div>
 
         <div className="flex items-center gap-2">
-          <button className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 flex items-center gap-1.5 shadow-sm hover:bg-slate-50 transition">
-            <Download className="w-3.5 h-3.5 text-slate-500" />
-            <span>Export CSV</span>
+          <button
+            type="button"
+            onClick={() => downloadExcel(
+              ['Customer Code', 'Account Code', 'Customer Name', 'Category', 'Contact Person', 'Position', 'Phone', 'Alternate Phone', 'Email', 'Address', 'Industry', 'Status', 'Region', 'NPWP Verified', 'Total Jobs', 'Active Jobs', 'Closed Jobs', 'Total TEU', 'Air Weight (kg)', 'Credit Terms', 'Credit Status'],
+              filteredCustomers.map((customer) => [
+                customer.code,
+                customer.accountCode,
+                customer.companyName,
+                customer.category,
+                customer.contactPerson,
+                customer.roleTitle,
+                customer.phone,
+                customer.altPhone || '',
+                customer.email,
+                customer.address,
+                customer.industry,
+                customer.status,
+                customer.region,
+                customer.npwpVerified ? 'Verified' : 'Not verified',
+                customer.totalJobs,
+                customer.activeJobs,
+                customer.closedJobs,
+                customer.totalTeu,
+                customer.airWeightKg,
+                customer.creditTerms,
+                customer.creditStatus,
+              ]),
+              {
+                title: 'CUSTOMER DIRECTORY',
+                sheetName: 'Customers',
+                fileName: `customer-directory-${new Date().toISOString().slice(0, 10)}.xlsx`,
+              },
+            )}
+            className="px-3 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs font-semibold text-emerald-800 flex items-center gap-1.5 shadow-sm hover:bg-emerald-50 transition"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>Export Excel (.xlsx)</span>
           </button>
           <button
             onClick={() => setIsAddModalOpen(true)}

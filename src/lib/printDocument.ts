@@ -551,28 +551,30 @@ const hopelmarBankBoxHtml = (isSoa = false, bankAccountKey?: BankAccountKey) => 
 const fmDocumentBaseStyles = `
   @page { size: A4 portrait; margin: 10mm 13mm; }
   * { box-sizing: border-box; }
-  body { margin: 0; color: #000; font: 10.5px/1.25 'Calibri', 'Carlito', 'Segoe UI', Arial, sans-serif; }
+  body { margin: 0; color: #000; font: 11px/1.25 'Calibri', 'Carlito', 'Segoe UI', Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .doc-wrap { width: 100%; }
   .top-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 10px; }
   .brand-col { width: 41%; }
-  .brand-col img { display: block; width: 185px; height: auto; margin-bottom: 6px; }
-  .addr { font-size: 9.5px; line-height: 1.32; color: #595959; }
+  .brand-col img { display: block; width: 180px; height: auto; margin-bottom: 6px; }
+  .addr { font-size: 10.5px; line-height: 1.32; color: #4d4d4d; }
   .meta-col { width: 57%; }
-  .doc-title { margin: 8px 0 8px; text-align: right; padding-right: 12px; font-size: 24px; font-weight: 700; letter-spacing: .3px; color: #000; font-family: 'Calibri', 'Carlito', 'Segoe UI', Arial, sans-serif; }
-  .meta-table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
-  .meta-table td { border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 2.5px 4px; vertical-align: top; }
-  .meta-table td.m-key { width: 28%; font-weight: 400; }
-  .meta-table td.m-sep { width: 4%; text-align: center; }
-  .meta-table td.m-val { width: 68%; font-weight: 400; }
+  .doc-title { margin: 28px 0 12px; text-align: center; padding-left: 22%; font-size: 26px; line-height: 1.08; font-weight: 700; letter-spacing: .2px; color: #000; font-family: 'Calibri', 'Carlito', 'Segoe UI', Arial, sans-serif; }
+  .meta-table { width: 100%; border-collapse: collapse; font-size: 11px; line-height: 1.25; }
+  .meta-table td { border-top: 1px solid #595959; border-bottom: 1px solid #595959; padding: 2px 3px; vertical-align: top; }
+  .meta-table td.m-key { width: 27%; font-weight: 400; white-space: nowrap; }
+  .meta-table td.m-sep { width: 3%; text-align: center; font-weight: 400; }
+  .meta-table td.m-val { width: 70%; font-weight: 400; }
   .kurs-row { text-align: right; font-weight: 700; font-size: 10.5px; margin: 6px 2px 3px; }
   .main-table { width: 100%; border-collapse: collapse; border: 1.8px solid #000; font-size: 10px; }
   .main-table th, .main-table td { border: 1px solid #000; padding: 2.5px 5px; vertical-align: middle; height: 17px; }
-  .main-table thead th { text-align: center; font-weight: 700; background: #fff; font-size: 10px; border-bottom: 1.5px solid #000; }
-  .banner-row td { background: #595959; color: #fff; font-weight: 700; text-align: center; font-size: 9.5px; padding: 3px 6px; letter-spacing: .15px; }
-  .cat-row td { font-weight: 700; background: #bfbfbf; border-left: none; border-right: none; }
+  .main-table thead th { text-align: center; font-weight: 700; background: #fff; color: #800000; font-size: 10px; border-bottom: 1.5px solid #000; }
+  .banner-row td { background: #808080 !important; color: #fff !important; font-weight: 700; text-align: center; font-size: 9.5px; padding: 3px 6px; letter-spacing: .15px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .cat-row td { font-weight: 700; background: #bfbfbf !important; color: #000; border-left: none; border-right: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .cat-row td:first-child { border-left: 1px solid #000; }
   .cat-row td:last-child { border-right: 1px solid #000; }
-  .ins-row td { font-weight: 700; background: #a6a6a6; }
+  .ins-row td { font-weight: 700; background: #a6a6a6 !important; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .ins-label-flex { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; }
+  .sep-row td { background: #a6a6a6 !important; height: 10px; padding: 0 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .num { text-align: right; white-space: nowrap; }
   .ctr { text-align: center; white-space: nowrap; }
   .in-words-cell { vertical-align: top !important; padding: 4px 8px !important; }
@@ -592,7 +594,6 @@ const fmDocumentBaseStyles = `
   .sig-block { margin-top: 16px; margin-left: 24px; width: 190px; text-align: center; page-break-inside: avoid; }
   .sig-block p { margin: 0 0 46px; font-size: 10.5px; font-weight: 700; }
   .sig-block strong { font-size: 10.5px; font-weight: 700; }
-  .doc-footer { display: flex; justify-content: space-between; margin-top: 20px; font-size: 9px; font-weight: 700; color: #000; }
   @media print { tr, .bank-box, .sig-block { page-break-inside: avoid; } }
 `;
 
@@ -706,13 +707,14 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
     const insCcy = (ins.currency || 'USD').toUpperCase();
     const minSymbol = insCcy === 'USD' ? '$' : `${insCcy} `;
     const insLabel = `INSURANCE MIN ${minSymbol}${formatAcctNumber(ins.minAmount).replace(/\.00$/, '')}`;
+    const insLabelHtml = `<div class="ins-label-flex"><span>${escapeHtml(insLabel)}</span><span>IDR</span></div>`;
     if (!hasCustomColumns && displayCols.length === 4) {
-      bodyRowsHtml += `<tr class="ins-row"><td colspan="2">${escapeHtml(insLabel)}</td><td class="num">${escapeHtml(ins.tsiAmount > 0 ? formatAcctNumber(ins.tsiAmount) : '')}</td><td class="ctr">${escapeHtml(`${ins.percentage || 0}%`)}</td><td class="num">${escapeHtml(ins.amountIdr > 0 ? formatAcctNumber(ins.amountIdr) : '-')}</td></tr>`;
+      bodyRowsHtml += `<tr class="ins-row"><td colspan="2">${insLabelHtml}</td><td class="num">${escapeHtml(ins.tsiAmount > 0 ? formatAcctNumber(ins.tsiAmount) : '')}</td><td class="ctr">${escapeHtml(`${ins.percentage || 0}%`)}</td><td class="num">${escapeHtml(ins.amountIdr > 0 ? formatAcctNumber(ins.amountIdr) : '-')}</td></tr>`;
     } else {
       const insCells = displayCols.map((col) => {
         switch (col.field) {
           case 'description':
-            return `<td>${escapeHtml(insLabel)}</td>`;
+            return `<td>${insLabelHtml}</td>`;
           case 'currency':
             return `<td class="ctr">${escapeHtml(insCcy)}</td>`;
           case 'unitPrice':
@@ -794,6 +796,7 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
             <td colspan="${labelColSpan}" class="sum-label">FULL AMOUNT</td>
             <td class="num bold">${escapeHtml(formatAcctNumber(totalSelling))}</td>
           </tr>
+          <tr class="sep-row"><td colspan="${totalColSpan}"></td></tr>
         </tbody>
       </table>
 
@@ -804,10 +807,6 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
         <strong>NEDDI ELMAR</strong>
       </div>
 
-      <footer class="doc-footer">
-        <span>FM-706-1</span>
-        <span>Effective Date : 01-09-2017</span>
-      </footer>
     </main>`;
 
   openPrintWindow(`Invoice - ${invoice.invoiceNo}`, content, fmDocumentBaseStyles);
@@ -917,10 +916,6 @@ export const printDebitNoteDocument = (
         <strong>NEDDI ELMAR</strong>
       </div>
 
-      <footer class="doc-footer">
-        <span>FM-706-1</span>
-        <span>Effective Date : 01-09-2017</span>
-      </footer>
     </main>`;
 
   openPrintWindow(`Debit Note - ${dnNo}`, content, fmDocumentBaseStyles);
@@ -958,7 +953,7 @@ export const printSoaDocument = (soa: {
           ${hopelmarAddressHtml}
         </div>
         <div class="meta-col">
-          <h1 class="doc-title" style="font-size:21px;margin-top:14px;padding-right:4px;">STATEMENT OF ACCOUNTS</h1>
+          <h1 class="doc-title" style="font-size:21px;margin-top:26px;margin-bottom:12px;padding-left:0;text-align:right;">STATEMENT OF ACCOUNTS</h1>
           <table class="meta-table">
             <tbody>
               <tr><td class="m-key" style="width:26%;">DATE</td><td class="m-val" style="width:74%;">${escapeHtml(formatDisplayDateId(soa.asOfDateIso))}</td></tr>
@@ -1031,10 +1026,6 @@ export const printSoaDocument = (soa: {
         <strong style="font-weight:400;">NEDDI ELMAR</strong>
       </div>
 
-      <footer class="doc-footer">
-        <span>FM-706-2</span>
-        <span>Effective Date : 01-09-2017</span>
-      </footer>
     </main>`;
 
   openPrintWindow(`SOA - ${soa.customerName}`, content, fmDocumentBaseStyles);
@@ -1088,6 +1079,12 @@ export const printPettyCashReport = (entries: PettyCashEntry[], periodLabel: str
             <td class="num bold">${escapeHtml(formatIdrPlain(totals.debit) || 'Rp0')}</td>
             <td class="num bold">${escapeHtml(formatIdrPlain(totals.kredit) || 'Rp0')}</td>
             ${PETTY_CASH_CATEGORIES.map((cat) => `<td class="num bold">${escapeHtml(formatIdrPlain(totals.categories[cat]) || 'Rp0')}</td>`).join('')}
+          </tr>
+          <tr>
+            <td colspan="3" class="bold" style="border:none;">Total Pengeluaran (Kredit)</td>
+            <td style="border:none;"></td>
+            <td class="num bold" style="border:1px solid #333;background:#f8fafc;">${escapeHtml(formatIdrPlain(totals.kredit) || 'Rp0')}</td>
+            <td colspan="8" style="border:none;"></td>
           </tr>
           <tr>
             <td colspan="3" class="bold" style="border:none;">Sisa Saldo</td>

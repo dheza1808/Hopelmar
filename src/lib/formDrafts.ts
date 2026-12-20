@@ -187,6 +187,14 @@ export const clearFormDraft = (form: HTMLFormElement | null) => {
   form.dispatchEvent(new CustomEvent(CLEAR_DRAFT_EVENT, { bubbles: true }));
 };
 
+export const clearStoredFormDraft = (userId: string, scope: string, formKey: string) => {
+  try {
+    localStorage.removeItem(getDraftStorageKey(userId, scope, formKey));
+  } catch (error) {
+    console.error('Failed to clear form draft.', error);
+  }
+};
+
 export const clearLastSubmittedFormDraft = () => {
   if (Date.now() - lastSubmittedAt > 300_000) {
     lastSubmittedForm = null;

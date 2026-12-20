@@ -1,12 +1,6 @@
+import * as XLSX from 'xlsx';
 import type { PettyCashCategory, PettyCashEntry } from '../types';
 import { PETTY_CASH_CATEGORIES, parseFlexibleDate } from './invoiceHelpers';
-
-const escapeXml = (value: string | number) => String(value ?? '')
-  .replace(/&/g, '&amp;')
-  .replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;')
-  .replace(/'/g, '&apos;');
 
 export interface PettyCashReportRow {
   monthLabel: string;
@@ -110,112 +104,125 @@ export const buildPettyCashReportRows = (entries: PettyCashEntry[]): {
   };
 };
 
+const RP_FORMAT = '"Rp"#,##0_);[Red]("Rp"#,##0)';
+
 export const downloadPettyCashExcel = (
   entries: PettyCashEntry[],
   periodLabel: string,
   sheetName = 'Kas Kecil',
 ) => {
-  const { rows } = buildPettyCashReportRows(entries);
-  const startDataRow = 5;
-  const endDataRow = Math.max(startDataRow, startDataRow + rows.length - 1);
-  const totalRowIndex = endDataRow + 1;
+  const { rows, totals } = buildPettyCashReportRows(entries);
 
-  const dataRowsXml = rows.map((row) => {
-    const catCells = PETTY_CASH_CATEGORIES.map((cat) => {
-      const val = row.categories[cat];
-      return val > 0
-        ? `<Cell ss:StyleID="rpAlt"><Data ss:Type="Number">${val}</Data></Cell>`
-        : '<Cell ss:StyleID="rpAlt"><Data ss:Type="String"></Data></Cell>';
-    }).join('');
-    return `
-      <Row>
-        <Cell ss:StyleID="cellCenter"><Data ss:Type="String">${escapeXml(row.monthLabel)}</Data></Cell>
-        <Cell ss:StyleID="cellCenter"><Data ss:Type="String">${escapeXml(row.dayNumber)}</Data></Cell>
-        <Cell ss:StyleID="cellLeft"><Data ss:Type="String">${escapeXml(row.description)}</Data></Cell>
-        ${row.debit > 0 ? `<Cell ss:StyleID="rp"><Data ss:Type="Number">${row.debit}</Data></Cell>` : '<Cell ss:StyleID="rp"><Data ss:Type="String"></Data></Cell>'}
-        ${row.kredit > 0 ? `<Cell ss:StyleID="rp"><Data ss:Type="Number">${row.kredit}</Data></Cell>` : '<Cell ss:StyleID="rp"><Data ss:Type="String"></Data></Cell>'}
-        ${catCells}
-      </Row>`;
-  }).join('');
+  const aoa: Array<Array<string | number | null>> = [
+    ['LAPORAN KAS KECIL', null, null, null, null, null, null, null, null, null, null, null, null],
+    [periodLabel, null, null, null, null, null, null, null, null, null, null, null, null],
+    ['Tanggal', null, 'Keterangan', 'Debit', 'Kredit', 'Pos Pengeluaran', null, null, null, null, null, null, null],
+    [null, null, null, null, null, 'Transport', 'Konsumsi', 'ATK', 'Listrik', 'Parkir', 'Pantry', 'Uang Makan', 'Lain-lain'],
+  ];
 
-  const categorySumCells = PETTY_CASH_CATEGORIES.map((_, idx) => {
-    const colLetter = String.fromCharCode(70 + idx); // F..M
-    return `<Cell ss:StyleID="totalRp" ss:Formula="=SUM(${colLetter}${startDataRow}:${colLetter}${endDataRow})"><Data ss:Type="Number">0</Data></Cell>`;
-  }).join('');
+  const dataStartRowIdx = 4; // 0-based (Excel row 5)
+  if (rows.length === 0) {
+    aoa.push(['', '', 'Belum ada transaksi pada periode ini', 0, 0, null, null, null, null, null, null, null, null]);
+  } else {
+    rows.forEach((row) => {
+      aoa.push([
+        row.monthLabel,
+        row.dayNumber ? Number(row.dayNumber) || row.dayNumber : '',
+        row.description,
+        row.debit > 0 ? row.debit : null,
+        row.kredit > 0 ? row.kredit : null,
+        ...PETTY_CASH_CATEGORIES.map((cat) => (row.categories[cat] > 0 ? row.categories[cat] : null)),
+      ]);
+    });
+  }
 
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
- <Styles>
-  <Style ss:ID="Default" ss:Name="Normal"><Font ss:FontName="Calibri" ss:Size="10"/></Style>
-  <Style ss:ID="title"><Font ss:FontName="Calibri" ss:Bold="1" ss:Size="14"/><Alignment ss:Horizontal="Center" ss:Vertical="Center"/></Style>
-  <Style ss:ID="subtitle"><Font ss:FontName="Calibri" ss:Bold="1" ss:Size="11"/><Alignment ss:Horizontal="Center" ss:Vertical="Center"/></Style>
-  <Style ss:ID="header"><Font ss:FontName="Calibri" ss:Bold="1" ss:Size="10"/><Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/><Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/></Borders></Style>
-  <Style ss:ID="cellCenter"><Font ss:FontName="Calibri" ss:Size="10"/><Alignment ss:Horizontal="Center" ss:Vertical="Center"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/></Borders></Style>
-  <Style ss:ID="cellLeft"><Font ss:FontName="Calibri" ss:Size="10"/><Alignment ss:Horizontal="Left" ss:Vertical="Center" ss:WrapText="1"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/></Borders></Style>
-  <Style ss:ID="rp"><Font ss:FontName="Calibri" ss:Size="10"/><NumberFormat ss:Format="&quot;Rp&quot;#,##0_);[Red]\(&quot;Rp&quot;#,##0\)"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/></Borders></Style>
-  <Style ss:ID="rpAlt"><Font ss:FontName="Calibri" ss:Size="10"/><NumberFormat ss:Format="[$Rp-421]#,##0;-[$Rp-421]#,##0"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/></Borders></Style>
-  <Style ss:ID="totalLabel"><Font ss:FontName="Calibri" ss:Bold="1" ss:Size="10"/><Alignment ss:Horizontal="Center" ss:Vertical="Center"/><Interior ss:Color="#F8FAFC" ss:Pattern="Solid"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/></Borders></Style>
-  <Style ss:ID="totalRp"><Font ss:FontName="Calibri" ss:Bold="1" ss:Size="10"/><NumberFormat ss:Format="&quot;Rp&quot;#,##0_);[Red]\(&quot;Rp&quot;#,##0\)"/><Interior ss:Color="#F8FAFC" ss:Pattern="Solid"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/></Borders></Style>
-  <Style ss:ID="saldoYellow"><Font ss:FontName="Calibri" ss:Bold="1" ss:Size="10"/><NumberFormat ss:Format="_-&quot;Rp&quot;* #,##0_-;-&quot;Rp&quot;* #,##0_-;_-&quot;Rp&quot;* &quot;-&quot;??_-;_-@_-"/><Interior ss:Color="#FFFF00" ss:Pattern="Solid"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/></Borders></Style>
- </Styles>
- <Worksheet ss:Name="${escapeXml(sheetName.slice(0, 31))}">
-  <Table>
-   <Column ss:Width="42"/>
-   <Column ss:Width="34"/>
-   <Column ss:Width="260"/>
-   <Column ss:Width="95"/>
-   <Column ss:Width="95"/>
-   <Column ss:Width="85"/>
-   <Column ss:Width="85"/>
-   <Column ss:Width="85"/>
-   <Column ss:Width="85"/>
-   <Column ss:Width="85"/>
-   <Column ss:Width="85"/>
-   <Column ss:Width="85"/>
-   <Column ss:Width="85"/>
-   <Row ss:Height="24"><Cell ss:MergeAcross="12" ss:StyleID="title"><Data ss:Type="String">LAPORAN KAS KECIL</Data></Cell></Row>
-   <Row ss:Height="20"><Cell ss:MergeAcross="12" ss:StyleID="subtitle"><Data ss:Type="String">${escapeXml(periodLabel)}</Data></Cell></Row>
-   <Row ss:Height="20">
-    <Cell ss:MergeAcross="1" ss:MergeDown="1" ss:StyleID="header"><Data ss:Type="String">Tanggal</Data></Cell>
-    <Cell ss:MergeDown="1" ss:StyleID="header"><Data ss:Type="String">Keterangan</Data></Cell>
-    <Cell ss:MergeDown="1" ss:StyleID="header"><Data ss:Type="String">Debit</Data></Cell>
-    <Cell ss:MergeDown="1" ss:StyleID="header"><Data ss:Type="String">Kredit</Data></Cell>
-    <Cell ss:MergeAcross="7" ss:StyleID="header"><Data ss:Type="String">Pos Pengeluaran</Data></Cell>
-   </Row>
-   <Row ss:Height="20">
-    <Cell ss:Index="6" ss:StyleID="header"><Data ss:Type="String">Transport</Data></Cell>
-    <Cell ss:StyleID="header"><Data ss:Type="String">konsumsi</Data></Cell>
-    <Cell ss:StyleID="header"><Data ss:Type="String">ATK</Data></Cell>
-    <Cell ss:StyleID="header"><Data ss:Type="String">Listrik</Data></Cell>
-    <Cell ss:StyleID="header"><Data ss:Type="String">Parkir</Data></Cell>
-    <Cell ss:StyleID="header"><Data ss:Type="String">Pantry</Data></Cell>
-    <Cell ss:StyleID="header"><Data ss:Type="String">uang makan</Data></Cell>
-    <Cell ss:StyleID="header"><Data ss:Type="String">Lain-lain</Data></Cell>
-   </Row>
-   ${dataRowsXml || '<Row><Cell ss:StyleID="cellCenter"><Data ss:Type="String"></Data></Cell><Cell ss:StyleID="cellCenter"><Data ss:Type="String"></Data></Cell><Cell ss:StyleID="cellLeft"><Data ss:Type="String">-</Data></Cell><Cell ss:StyleID="rp"><Data ss:Type="Number">0</Data></Cell><Cell ss:StyleID="rp"><Data ss:Type="Number">0</Data></Cell><Cell ss:StyleID="rpAlt"><Data ss:Type="String"></Data></Cell><Cell ss:StyleID="rpAlt"><Data ss:Type="String"></Data></Cell><Cell ss:StyleID="rpAlt"><Data ss:Type="String"></Data></Cell><Cell ss:StyleID="rpAlt"><Data ss:Type="String"></Data></Cell><Cell ss:StyleID="rpAlt"><Data ss:Type="String"></Data></Cell><Cell ss:StyleID="rpAlt"><Data ss:Type="String"></Data></Cell><Cell ss:StyleID="rpAlt"><Data ss:Type="String"></Data></Cell><Cell ss:StyleID="rpAlt"><Data ss:Type="String"></Data></Cell></Row>'}
-   <Row>
-    <Cell ss:MergeAcross="2" ss:StyleID="totalLabel"><Data ss:Type="String">TOTAL</Data></Cell>
-    <Cell ss:StyleID="totalRp" ss:Formula="=SUM(D${startDataRow}:D${endDataRow})"><Data ss:Type="Number">0</Data></Cell>
-    <Cell ss:StyleID="totalRp" ss:Formula="=SUM(E${startDataRow}:E${endDataRow})"><Data ss:Type="Number">0</Data></Cell>
-    ${categorySumCells}
-   </Row>
-   <Row>
-    <Cell ss:Index="3" ss:StyleID="cellLeft"><Data ss:Type="String">Sisa Saldo</Data></Cell>
-    <Cell ss:Index="5" ss:StyleID="saldoYellow" ss:Formula="=D${totalRowIndex}-E${totalRowIndex}"><Data ss:Type="Number">0</Data></Cell>
-   </Row>
-  </Table>
- </Worksheet>
-</Workbook>`;
+  const dataEndExcelRow = dataStartRowIdx + Math.max(rows.length, 1); // 1-based Excel row
+  const totalExcelRow = dataEndExcelRow + 1;
 
-  const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `laporan-kas-kecil-${periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.xls`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  // TOTAL row
+  aoa.push([
+    'TOTAL',
+    null,
+    null,
+    totals.debit,
+    totals.kredit,
+    ...PETTY_CASH_CATEGORIES.map((cat) => totals.categories[cat]),
+  ]);
+
+  // Total Pengeluaran & Sisa Saldo summary rows at the bottom
+  aoa.push(['', '', 'Total Pengeluaran (Kredit)', null, totals.kredit]);
+  aoa.push(['', '', 'Sisa Saldo', null, totals.endingBalance]);
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+
+  // Set Excel formulas + number format for TOTAL & summary rows
+  const setFormulaNumberCell = (colIndex: number, row1Based: number, formula: string, value: number) => {
+    const addr = XLSX.utils.encode_cell({ c: colIndex, r: row1Based - 1 });
+    ws[addr] = { t: 'n', v: value, f: formula, z: RP_FORMAT };
+  };
+
+  // Format data rows currency cells
+  for (let r = dataStartRowIdx; r < dataEndExcelRow; r += 1) {
+    for (let c = 3; c <= 12; c += 1) {
+      const addr = XLSX.utils.encode_cell({ c, r });
+      const cell = ws[addr];
+      if (cell && cell.t === 'n') {
+        cell.z = RP_FORMAT;
+      }
+    }
+  }
+
+  // TOTAL row formulas (columns D..M => indices 3..12)
+  setFormulaNumberCell(3, totalExcelRow, `SUM(D${dataStartRowIdx + 1}:D${dataEndExcelRow})`, totals.debit);
+  setFormulaNumberCell(4, totalExcelRow, `SUM(E${dataStartRowIdx + 1}:E${dataEndExcelRow})`, totals.kredit);
+  PETTY_CASH_CATEGORIES.forEach((cat, idx) => {
+    const colIdx = 5 + idx;
+    const colLetter = XLSX.utils.encode_col(colIdx);
+    setFormulaNumberCell(
+      colIdx,
+      totalExcelRow,
+      `SUM(${colLetter}${dataStartRowIdx + 1}:${colLetter}${dataEndExcelRow})`,
+      totals.categories[cat],
+    );
+  });
+
+  // Total Pengeluaran & Sisa Saldo bottom rows
+  const totalExpenseExcelRow = totalExcelRow + 1;
+  const balanceExcelRow = totalExcelRow + 2;
+  setFormulaNumberCell(4, totalExpenseExcelRow, `E${totalExcelRow}`, totals.kredit);
+  setFormulaNumberCell(4, balanceExcelRow, `D${totalExcelRow}-E${totalExcelRow}`, totals.endingBalance);
+
+  // Merged cells matching the template structure
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 12 } }, // A1:M1 Title
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 12 } }, // A2:M2 Period
+    { s: { r: 2, c: 0 }, e: { r: 3, c: 1 } },  // A3:B4 Tanggal
+    { s: { r: 2, c: 2 }, e: { r: 3, c: 2 } },  // C3:C4 Keterangan
+    { s: { r: 2, c: 3 }, e: { r: 3, c: 3 } },  // D3:D4 Debit
+    { s: { r: 2, c: 4 }, e: { r: 3, c: 4 } },  // E3:E4 Kredit
+    { s: { r: 2, c: 5 }, e: { r: 2, c: 12 } }, // F3:M3 Pos Pengeluaran
+    { s: { r: totalExcelRow - 1, c: 0 }, e: { r: totalExcelRow - 1, c: 2 } }, // TOTAL label A..C
+  ];
+
+  // Column widths
+  ws['!cols'] = [
+    { wch: 7 },   // Bulan
+    { wch: 5 },   // Hari
+    { wch: 44 },  // Keterangan
+    { wch: 16 },  // Debit
+    { wch: 16 },  // Kredit
+    { wch: 14 },  // Transport
+    { wch: 14 },  // Konsumsi
+    { wch: 14 },  // ATK
+    { wch: 14 },  // Listrik
+    { wch: 14 },  // Parkir
+    { wch: 14 },  // Pantry
+    { wch: 14 },  // Uang Makan
+    { wch: 14 },  // Lain-lain
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  const safeSlug = periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'kas-kecil';
+  XLSX.writeFile(wb, `laporan-kas-kecil-${safeSlug}.xlsx`);
 };

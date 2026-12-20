@@ -369,6 +369,10 @@ export interface Invoice {
   createdAt?: string;
   sentDate?: string;
   dueDate: string;
+  paidDate?: string;
+  billingReceivedDate?: string;
+  paymentTerms?: string;
+  paymentNotes?: string;
   subtotal: number;
   taxAmount: number;
   vatTaxBase?: number;
@@ -494,4 +498,24 @@ export interface DebitNote {
   amount: number;
   reason: string;
   createdAt: string;
+}
+
+export type ContainerDepositStatus = 'Belum Selesai' | 'Selesai/Kembali';
+
+export interface ContainerDeposit {
+  id: string;
+  jobId?: string;
+  jobNo: string;
+  customerName: string;
+  containerSize?: string;
+  shippingLine?: string;
+  eta?: string;
+  ajuNumber?: string;
+  containerOrBlNo: string;
+  amount: number;
+  status: ContainerDepositStatus;
+  remarks?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
