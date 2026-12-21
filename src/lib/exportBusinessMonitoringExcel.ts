@@ -1,6 +1,9 @@
 import { strToU8, zipSync } from 'fflate';
 
-export type BusinessMonitoringCell = string | number;
+export type BusinessMonitoringCell =
+  | string
+  | number
+  | { f: string; v?: number; s?: number };
 
 export interface ExcelExportOptions {
   title: string;
@@ -28,6 +31,12 @@ const columnName = (number: number) => {
 
 const renderCell = (row: number, column: number, value: BusinessMonitoringCell, style?: number) => {
   const reference = `${columnName(column)}${row}`;
+  if (value && typeof value === 'object' && 'f' in value) {
+    const formulaStyle = value.s ?? style;
+    const styleAttribute = formulaStyle === undefined ? '' : ` s="${formulaStyle}"`;
+    const cached = typeof value.v === 'number' && Number.isFinite(value.v) ? `<v>${value.v}</v>` : '';
+    return `<c r="${reference}"${styleAttribute}><f>${escapeXml(value.f)}</f>${cached}</c>`;
+  }
   const styleAttribute = style === undefined ? '' : ` s="${style}"`;
   if (typeof value === 'number' && Number.isFinite(value)) {
     return `<c r="${reference}"${styleAttribute} t="n"><v>${value}</v></c>`;
@@ -73,7 +82,10 @@ export const downloadExcel = (
 </worksheet>`;
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
- <numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;Rp&quot; #,##0"/></numFmts>
+ <numFmts count="2">
+  <numFmt numFmtId="164" formatCode="&quot;Rp&quot; #,##0"/>
+  <numFmt numFmtId="165" formatCode="0.00&quot;%&quot;"/>
+ </numFmts>
  <fonts count="3">
   <font><sz val="11"/><name val="Calibri"/></font>
   <font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font>
@@ -86,11 +98,12 @@ export const downloadExcel = (
  </fills>
  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
- <cellXfs count="4">
+ <cellXfs count="5">
   <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
   <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
   <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
   <xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+  <xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
  </cellXfs>
  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
@@ -140,8 +153,133 @@ export const downloadExcel = (
 export const downloadBusinessMonitoringExcel = (
   headers: string[],
   rows: BusinessMonitoringCell[][],
-) => downloadExcel(headers, rows, {
-  title: 'BUSINESS MONITORING',
-  sheetName: 'Business Monitoring',
-  fileName: `business-monitoring-${new Date().toISOString().slice(0, 10)}.xlsx`,
-});
+) => {
+  // Dynamically locate key columns by header label so formulas match the user's Excel template:
+  // Total Cost   = SUM(firstCost:lastCost)       (template: AL = SUM(L:AK))
+  // Total Income = SUM(Invoice:Inv Foreign)      (template: AP = SUM(AM:AO))
+  // Paid         = Total Income                  (template: AR = AP)
+  // GP           = Paid - PPN - Total Cost       (template: AS = AR - AQ - AL)
+  // % Margin     = IFERROR(GP / Total Income*100, 0) (template: AU = AS / AP * 100)
+  const findColIdx = (label: string) => headers.findIndex(
+    (header) => header.trim().toLowerCase() === label.trim().toLowerCase(),
+  );
+  const pelayaranIdx = findColIdx('Pelayaran');
+  const totalCostIdx = findColIdx('Total Cost');
+  const invoiceIdx = findColIdx('Invoice');
+  const invForeignIdx = findColIdx('Inv Foreign');
+  const totalIncomeIdx = findColIdx('Total Income');
+  const ppnIdx = findColIdx('PPN');
+  const paidIdx = findColIdx('Paid');
+  const gpIdx = findColIdx('GP');
+  const marginIdx = findColIdx('% Margin');
+
+  const firstCostIdx = pelayaranIdx >= 0 ? pelayaranIdx + 1 : -1;
+  const lastCostIdx = totalCostIdx > firstCostIdx ? totalCostIdx - 1 : -1;
+
+  const toNumber = (cell: BusinessMonitoringCell | undefined) => {
+    if (typeof cell === 'number' && Number.isFinite(cell)) return cell;
+    if (cell && typeof cell === 'object' && 'v' in cell && typeof cell.v === 'number') return cell.v;
+    const parsed = Number(String(cell ?? '').replace('%', '').trim());
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  const formulaRows: BusinessMonitoringCell[][] = rows.map((row, rowIndex) => {
+    const excelRow = rowIndex + 3; // row 1 = title, row 2 = header, row 3+ = data
+    const nextRow = [...row];
+
+    if (totalCostIdx >= 0 && firstCostIdx >= 0 && lastCostIdx >= firstCostIdx) {
+      nextRow[totalCostIdx] = {
+        f: `SUM(${columnName(firstCostIdx + 1)}${excelRow}:${columnName(lastCostIdx + 1)}${excelRow})`,
+        v: toNumber(row[totalCostIdx]),
+        s: 3,
+      };
+    }
+
+    if (totalIncomeIdx >= 0 && invoiceIdx >= 0 && invForeignIdx >= invoiceIdx) {
+      nextRow[totalIncomeIdx] = {
+        f: `SUM(${columnName(invoiceIdx + 1)}${excelRow}:${columnName(invForeignIdx + 1)}${excelRow})`,
+        v: toNumber(row[totalIncomeIdx]),
+        s: 3,
+      };
+    }
+
+    if (paidIdx >= 0 && totalIncomeIdx >= 0) {
+      nextRow[paidIdx] = {
+        f: `${columnName(totalIncomeIdx + 1)}${excelRow}`,
+        v: toNumber(row[totalIncomeIdx]),
+        s: 3,
+      };
+    }
+
+    if (gpIdx >= 0 && paidIdx >= 0 && ppnIdx >= 0 && totalCostIdx >= 0) {
+      nextRow[gpIdx] = {
+        f: `${columnName(paidIdx + 1)}${excelRow}-${columnName(ppnIdx + 1)}${excelRow}-${columnName(totalCostIdx + 1)}${excelRow}`,
+        v: toNumber(row[gpIdx]),
+        s: 3,
+      };
+    }
+
+    if (marginIdx >= 0 && gpIdx >= 0 && totalIncomeIdx >= 0) {
+      const gpRef = `${columnName(gpIdx + 1)}${excelRow}`;
+      const incRef = `${columnName(totalIncomeIdx + 1)}${excelRow}`;
+      nextRow[marginIdx] = {
+        f: `IFERROR(${gpRef}/${incRef}*100,0)`,
+        v: toNumber(row[marginIdx]),
+        s: 4,
+      };
+    }
+
+    return nextRow;
+  });
+
+  if (rows.length > 0) {
+    const startRow = 3;
+    const endRow = rows.length + 2;
+    const totalRow: BusinessMonitoringCell[] = headers.map(() => '');
+    totalRow[0] = 'TOTAL';
+
+    const sumIndices = [
+      ...(firstCostIdx >= 0 && lastCostIdx >= firstCostIdx
+        ? Array.from({ length: lastCostIdx - firstCostIdx + 1 }, (_, i) => firstCostIdx + i)
+        : []),
+      totalCostIdx,
+      invoiceIdx,
+      findColIdx('Debit Note'),
+      invForeignIdx,
+      totalIncomeIdx,
+      ppnIdx,
+      paidIdx,
+      gpIdx,
+    ].filter((idx) => idx >= 0);
+
+    sumIndices.forEach((idx) => {
+      const colLetter = columnName(idx + 1);
+      totalRow[idx] = {
+        f: `SUM(${colLetter}${startRow}:${colLetter}${endRow})`,
+        v: rows.reduce((sum, row) => sum + toNumber(row[idx]), 0),
+        s: 3,
+      };
+    });
+
+    if (marginIdx >= 0 && gpIdx >= 0 && totalIncomeIdx >= 0) {
+      const totalExcelRow = endRow + 1;
+      const gpRef = `${columnName(gpIdx + 1)}${totalExcelRow}`;
+      const incRef = `${columnName(totalIncomeIdx + 1)}${totalExcelRow}`;
+      const sumGp = rows.reduce((sum, row) => sum + toNumber(row[gpIdx]), 0);
+      const sumInc = rows.reduce((sum, row) => sum + toNumber(row[totalIncomeIdx]), 0);
+      totalRow[marginIdx] = {
+        f: `IFERROR(${gpRef}/${incRef}*100,0)`,
+        v: sumInc !== 0 ? (sumGp / sumInc) * 100 : 0,
+        s: 4,
+      };
+    }
+
+    formulaRows.push(totalRow);
+  }
+
+  downloadExcel(headers, formulaRows, {
+    title: 'BUSINESS MONITORING',
+    sheetName: 'Business Monitoring',
+    fileName: `business-monitoring-${new Date().toISOString().slice(0, 10)}.xlsx`,
+  });
+};
