@@ -209,6 +209,58 @@ const initialQuotationDemo: Quotation[] = [{
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const IDLE_TIMEOUT_MS = 4 * 60 * 60 * 1000;
+const ACTIVITY_UPDATE_THROTTLE_MS = 30_000;
+const ACTIVITY_STORAGE_PREFIX = 'hopelmar.last-activity.';
+
+const getActivityStorageKey = (userId: string) => `${ACTIVITY_STORAGE_PREFIX}${userId}`;
+
+const readLastActivityAt = (userId: string): number | null => {
+  try {
+    const raw = window.localStorage.getItem(getActivityStorageKey(userId));
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeLastActivityAt = (userId: string, timestamp = Date.now()) => {
+  try {
+    window.localStorage.setItem(getActivityStorageKey(userId), String(timestamp));
+  } catch (error) {
+    console.error('Failed to update last activity timestamp.', error);
+  }
+};
+
+const clearLastActivityAt = (userId?: string | null) => {
+  try {
+    if (userId) {
+      window.localStorage.removeItem(getActivityStorageKey(userId));
+      return;
+    }
+    Object.keys(window.localStorage)
+      .filter((key) => key.startsWith(ACTIVITY_STORAGE_PREFIX))
+      .forEach((key) => window.localStorage.removeItem(key));
+  } catch (error) {
+    console.error('Failed to clear last activity timestamp.', error);
+  }
+};
+
+const clearQuotationDrafts = () => {
+  try {
+    Object.keys(window.sessionStorage)
+      .filter((key) => key.startsWith('hopelmar.quotation-draft.'))
+      .forEach((key) => window.sessionStorage.removeItem(key));
+    Object.keys(window.localStorage)
+      .filter((key) => key.startsWith('hopelmar.form-draft.v1.') && key.endsWith('.quotation-form'))
+      .forEach((key) => window.localStorage.removeItem(key));
+  } catch (error) {
+    console.error('Failed to clear quotation drafts.', error);
+  }
+};
+
 function usePersistentState<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>] {
   const [value, setValue] = useState<T>(() => {
     try {
@@ -222,13 +274,24 @@ function usePersistentState<T>(key: string, initialValue: T): [T, Dispatch<SetSt
       return initialValue;
     }
   });
+  const latestValueRef = useRef(value);
+  latestValueRef.current = value;
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(`hopelmar.${key}`, JSON.stringify(value));
-    } catch (error) {
-      console.error(`Failed to save local workflow data "${key}".`, error);
-    }
+    const persist = () => {
+      try {
+        window.localStorage.setItem(`hopelmar.${key}`, JSON.stringify(latestValueRef.current));
+      } catch (error) {
+        console.error(`Failed to save local workflow data "${key}".`, error);
+      }
+    };
+    const timer = window.setTimeout(persist, 300);
+    window.addEventListener('pagehide', persist);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', persist);
+      persist();
+    };
   }, [key, value]);
 
   return [value, setValue];
@@ -430,7 +493,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
       queueMicrotask(() => {
         if (!active) return;
-        if (event === 'TOKEN_REFRESHED' && session?.user.id === resolvedUserId.current) return;
+        if (
+          (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN')
+          && session?.user.id === resolvedUserId.current
+        ) return;
         void syncSession(session);
       });
     });
@@ -457,6 +523,131 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
+    const currentUserId = user?.id;
+    if (!currentUserId) return;
+
+    let active = true;
+    let timeoutId: number | null = null;
+    let lastRecordedAt = readLastActivityAt(currentUserId) ?? Date.now();
+    if (readLastActivityAt(currentUserId) === null) {
+      writeLastActivityAt(currentUserId, lastRecordedAt);
+    }
+
+    const expireSession = async () => {
+      if (!active) return;
+      active = false;
+      clearLastActivityAt(currentUserId);
+      resolvedUserId.current = null;
+      setUser(null);
+      setAuthError('Sesi berakhir karena tidak ada aktivitas selama 4 jam. Silakan login kembali.');
+      try {
+        const { error } = await supabase.auth.signOut();
+        if (error) {
+          await supabase.auth.signOut({ scope: 'local' });
+        }
+      } catch {
+        try {
+          await supabase.auth.signOut({ scope: 'local' });
+        } catch {
+          // Local state is already cleared; user is returned to login.
+        }
+      }
+    };
+
+    const scheduleExpirationCheck = () => {
+      if (!active) return;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+
+      const storedAt = readLastActivityAt(currentUserId);
+      const effectiveLastActivity = storedAt ? Math.max(lastRecordedAt, storedAt) : lastRecordedAt;
+      lastRecordedAt = effectiveLastActivity;
+
+      const remaining = IDLE_TIMEOUT_MS - (Date.now() - effectiveLastActivity);
+      if (remaining <= 0) {
+        void expireSession();
+        return;
+      }
+      timeoutId = window.setTimeout(() => {
+        void checkIdleExpiration();
+      }, Math.min(remaining, 60_000));
+    };
+
+    const checkIdleExpiration = () => {
+      if (!active) return;
+      const storedAt = readLastActivityAt(currentUserId);
+      const effectiveLastActivity = storedAt ? Math.max(lastRecordedAt, storedAt) : lastRecordedAt;
+      lastRecordedAt = effectiveLastActivity;
+      if (Date.now() - effectiveLastActivity >= IDLE_TIMEOUT_MS) {
+        void expireSession();
+        return;
+      }
+      scheduleExpirationCheck();
+    };
+
+    const recordActivity = () => {
+      if (!active) return;
+      const now = Date.now();
+      const storedAt = readLastActivityAt(currentUserId);
+      if (storedAt && now - storedAt >= IDLE_TIMEOUT_MS) {
+        void expireSession();
+        return;
+      }
+      if (now - lastRecordedAt < ACTIVITY_UPDATE_THROTTLE_MS) return;
+      lastRecordedAt = now;
+      writeLastActivityAt(currentUserId, now);
+      scheduleExpirationCheck();
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible' || !document.hidden) {
+        checkIdleExpiration();
+      }
+    };
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== getActivityStorageKey(currentUserId)) return;
+      if (event.newValue === null) {
+        checkIdleExpiration();
+        return;
+      }
+      const parsed = Number(event.newValue);
+      if (Number.isFinite(parsed) && parsed > lastRecordedAt) {
+        lastRecordedAt = parsed;
+        scheduleExpirationCheck();
+      }
+    };
+
+    checkIdleExpiration();
+
+    const activityEvents: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'mousemove',
+    ];
+    activityEvents.forEach((eventName) => {
+      window.addEventListener(eventName, recordActivity, { passive: true });
+    });
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('storage', handleStorage);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    const intervalId = window.setInterval(checkIdleExpiration, 60_000);
+
+    return () => {
+      active = false;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      window.clearInterval(intervalId);
+      activityEvents.forEach((eventName) => {
+        window.removeEventListener(eventName, recordActivity);
+      });
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [user?.id]);
+
+  useEffect(() => {
     if (!user?.id || !isSupabaseConfigured) {
       workflowReady.current = false;
       workflowSnapshot.current.clear();
@@ -472,7 +663,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const userRole = user.role;
     const recordKey = (type: string, id: string) => `${type}:${id}`;
     const canWrite = (type: string) => {
-      if (type === 'customer') return userRole === 'sales_marketing';
+      if (type === 'customer') return userRole === 'sales_marketing' || userRole === 'sales_support';
       if (type === 'quotation') return userRole === 'sales_marketing' || userRole === 'sales_support';
       if (type === 'invoice') return userRole === 'admin_invoice' || userRole === 'accounting';
       if (type === 'job_document') return userRole === 'exim' || userRole === 'sales_support';
@@ -482,7 +673,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (type === 'procurement_request' || type === 'petty_cash' || type === 'debit_note' || type === 'container_deposit') {
         return userRole === 'admin_invoice';
       }
-      return type === 'job' && userRole !== 'bod';
+      return type === 'job' && userRole !== 'bod' && userRole !== 'super_admin';
     };
 
     const syncWorkflow = async () => {
@@ -815,11 +1006,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.error('Failed to reset the workspace tab after login.', error);
       }
 
-      const { error: sessionError } = await supabase.auth.setSession({
+      clearLastActivityAt();
+      clearQuotationDrafts();
+
+      const { data: sessionData, error: sessionError } = await supabase.auth.setSession({
         access_token: data.access_token,
         refresh_token: data.refresh_token,
       });
       if (sessionError) throw sessionError;
+      if (sessionData.user?.id) {
+        writeLastActivityAt(sessionData.user.id, Date.now());
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Login gagal. Silakan coba lagi.';
       setAuthError(message);
@@ -829,11 +1026,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     setAuthError(null);
+    clearLastActivityAt(user?.id);
+    clearQuotationDrafts();
     try {
       const { error } = await supabase.auth.signOut();
-      if (error) setAuthError(error.message);
+      if (error) {
+        await supabase.auth.signOut({ scope: 'local' });
+        setAuthError(error.message);
+      }
     } catch (error) {
+      try {
+        await supabase.auth.signOut({ scope: 'local' });
+      } catch {
+        // Ignore fallback error; local user state will still be cleared.
+      }
       setAuthError(error instanceof Error ? error.message : 'Logout gagal. Silakan coba lagi.');
+    } finally {
+      resolvedUserId.current = null;
+      setUser(null);
     }
   };
 

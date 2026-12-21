@@ -42,6 +42,28 @@ const uomOptions = [
 ];
 const otherUomValue = '__other_uom__';
 
+const clearRateLineValues = (line: QuotationRateLine): QuotationRateLine => ({
+  ...line,
+  rate20ft: null,
+  rate40ft: null,
+  rateLcl: null,
+  rateOthers: '',
+  remarks: '',
+});
+
+export const createEmptyQuotationRateSections = (): QuotationRateSections => {
+  const defaults = createDefaultQuotationRateSections();
+  return {
+    freightType: defaults.freightType,
+    oceanFreight: defaults.oceanFreight.map((line) => ({
+      ...clearRateLineValues(line),
+      description: '',
+    })),
+    exw: defaults.exw.map(clearRateLineValues),
+    oceanImportHandling: defaults.oceanImportHandling.map(clearRateLineValues),
+  };
+};
+
 export const createDefaultQuotationRateSections = (): QuotationRateSections => ({
   freightType: 'air',
   oceanFreight: [{

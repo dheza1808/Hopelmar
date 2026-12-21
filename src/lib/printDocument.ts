@@ -46,10 +46,6 @@ const openPrintWindow = (title: string, content: string, styles: string) => {
   const printWindow = window.open('', '_blank');
   if (!printWindow) throw new Error('Jendela cetak diblokir browser. Izinkan pop-up lalu coba lagi.');
 
-  printWindow.onload = () => {
-    printWindow.focus();
-    printWindow.print();
-  };
   printWindow.document.open();
   printWindow.document.write(`<!doctype html>
     <html lang="id">
@@ -60,9 +56,32 @@ const openPrintWindow = (title: string, content: string, styles: string) => {
         <link rel="preconnect" href="https://fonts.googleapis.com">
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
         <link href="https://fonts.googleapis.com/css2?family=Carlito:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet">
-        <style>${styles}</style>
+        <style>
+          * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          ${styles}
+        </style>
       </head>
-      <body>${content}</body>
+      <body>${content}
+        <script>
+          (function () {
+            var printed = false;
+            function triggerPrint() {
+              if (printed) return;
+              printed = true;
+              window.focus();
+              window.print();
+            }
+            window.addEventListener('load', function () {
+              var ready = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+              ready.then(function () {
+                setTimeout(triggerPrint, 120);
+              }).catch(function () {
+                setTimeout(triggerPrint, 120);
+              });
+            });
+          })();
+        </script>
+      </body>
     </html>`);
   printWindow.document.close();
 };
@@ -104,38 +123,71 @@ const renderQuotationRateTable = (
   title: string,
   lines: QuotationRateLine[],
   rateColumns: QuotationRateColumn[],
+  firstColLabelOverride?: string,
 ) => {
-  const headers = rateColumns.length
-    ? rateColumns.map((column) => `<th>${escapeHtml(column.label)}</th>`).join('')
-    : '<th></th>';
+  const columns = rateColumns.length
+    ? rateColumns
+    : [{ id: 'description', label: 'Description', field: 'description' as const }];
+  const columnCount = columns.length;
+  const headers = columns.map((column, index) => {
+    const label = index === 0 && firstColLabelOverride ? firstColLabelOverride : column.label;
+    return `<th>${escapeHtml(label)}</th>`;
+  }).join('');
+  const leadSpan = Math.min(2, columnCount);
+  const titleSpan = Math.max(1, columnCount - leadSpan);
+
   const rows = lines.map((line) => {
-    const cells = rateColumns.map((column) => {
+    const isMergedOthersRow = (
+      line.rate20ft === null
+      && line.rate40ft === null
+      && line.rateLcl === null
+      && Boolean(line.rateOthers)
+      && /import tax|other charges/i.test(line.description)
+      && columnCount > 2
+    );
+    if (isMergedOthersRow) {
+      const desc = escapeHtml(line.description || '');
+      const text = escapeHtml(line.rateOthers || '');
+      return `<tr>
+        <td>${desc}</td>
+        <td colspan="${columnCount - 1}" class="merged-note">${text}</td>
+      </tr>`;
+    }
+
+    const cells = columns.map((column) => {
       const cell = column.field
         ? line[column.field]
         : line.additionalRates?.[column.id];
-      const value = typeof cell === 'number' ? cell.toLocaleString('id-ID') : cell || '';
-      return `<td${column.field?.startsWith('rate') ? ' class="number"' : ''}>${escapeHtml(String(value))}</td>`;
+      if (cell === null || cell === undefined || cell === '') {
+        return '<td></td>';
+      }
+      const value = typeof cell === 'number' ? cell.toLocaleString('id-ID') : String(cell);
+      const isNumeric = column.field === 'rate20ft' || column.field === 'rate40ft' || column.field === 'rateLcl';
+      const isCentered = column.field === 'currency' || column.field === 'uom';
+      const cls = isNumeric ? ' class="number"' : isCentered ? ' class="ctr"' : '';
+      return `<td${cls}>${escapeHtml(value)}</td>`;
     }).join('');
-    return `<tr>
-      ${cells || '<td></td>'}
-    </tr>`;
+    return `<tr>${cells}</tr>`;
   }).join('');
-  const columnCount = Math.max(1, rateColumns.length);
-  const weights = rateColumns.map((column) => (
-    column.field === 'description' ? 2.5
-      : column.field === 'remarks' ? 1.8
-        : column.field === 'currency' ? 1.2
-          : 1
-  ));
+
+  const weights = columns.map((column) => {
+    if (column.field === 'description') return 2.3;
+    if (column.field === 'currency') return 1.05;
+    if (column.field === 'uom') return 1.45;
+    if (column.field === 'remarks') return 1.9;
+    return 1.05;
+  });
   const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
-  const widths = weights.length
-    ? weights.map((weight) => (weight / totalWeight) * 100)
-    : [100];
+  const widths = weights.map((weight) => (weight / totalWeight) * 100);
+
   return `<table class="charges rate-table">
-    <colgroup>${widths.map((width) => `<col style="width:${width}%">`).join('')}</colgroup>
+    <colgroup>${widths.map((width) => `<col style="width:${width.toFixed(2)}%">`).join('')}</colgroup>
     <thead>
-      <tr><th colspan="${columnCount}" class="section-title">${escapeHtml(title)}</th></tr>
-      <tr>${headers}</tr>
+      <tr class="band-row">
+        ${leadSpan > 0 ? `<th colspan="${leadSpan}" class="band-spacer"></th>` : ''}
+        <th colspan="${titleSpan}" class="section-title">${escapeHtml(title)}</th>
+      </tr>
+      <tr class="col-row">${headers}</tr>
     </thead>
     <tbody>${rows}</tbody>
   </table>`;
@@ -175,9 +227,10 @@ export const printQuotationDocument = (quotation: Quotation, customer?: Customer
           getQuotationRateColumns(quotation.rateSections, 'oceanFreight'),
         ),
         renderQuotationRateTable(
-          `${quotation.incoterm || 'EXW'} · POL: ${quotation.origin}`,
+          quotation.incoterm || 'EXW',
           quotation.rateSections.exw,
           getQuotationRateColumns(quotation.rateSections, 'exw'),
+          quotation.origin ? `POL: ${quotation.origin}` : 'POL',
         ),
         renderQuotationRateTable(
           'OCEAN IMPORT HANDLING CHARGES',
@@ -195,8 +248,8 @@ export const printQuotationDocument = (quotation: Quotation, customer?: Customer
           <col style="width:19%">
         </colgroup>
         <thead>
-          <tr><th colspan="6" class="section-title">OFFERED SERVICES</th></tr>
-          <tr><th>Description</th><th>Qty</th><th>Unit Price</th><th>Tax</th><th>Amount</th><th>Remarks</th></tr>
+          <tr class="band-row"><th colspan="6" class="section-title">OFFERED SERVICES</th></tr>
+          <tr class="col-row"><th>Description</th><th>Qty</th><th>Unit Price</th><th>Tax</th><th>Amount</th><th>Remarks</th></tr>
         </thead>
         <tbody>${rows}</tbody>
         <tfoot>
@@ -205,100 +258,117 @@ export const printQuotationDocument = (quotation: Quotation, customer?: Customer
           <tr class="total"><th colspan="4">TOTAL</th><td class="number">${escapeHtml(formatCurrency(quotation.totalSellingEst))}</td><td></td></tr>
         </tfoot>
       </table>`;
+  const toValue = `${escapeHtml(quotation.customerName || '')}${customer?.address ? `<br>${escapeHtml(customer.address)}` : ''}`;
   const content = `
     <main class="quotation">
-      <header class="letterhead">
-        <div class="brand">
+      <header class="top-header">
+        <div class="brand-col">
           <img src="${hopelmarLogo}" alt="Hopelmar Logistics">
-          <address>
-            Komplek Perkantoran Permata Executive Apartment, Lantai 2 R.5<br>
-            Jl. Raya Pos Pengumben, Jakarta Barat 11550<br>
-            Telp. 021.53667775 · Email. info@hopelmarlogistics.com<br>
-            www.hopelmarlogistics.com
-          </address>
+          <div class="addr">
+            Komplek Perkantoran Permata Executive<br>
+            Apartment. Lantai.2 R.5<br>
+            Jl. Raya Pos Pengumben,<br>
+            Jakarta Barat 11550<br><br>
+            Telp. 021.53667775<br>
+            Email. <span class="link-text">info@hopelmarlogistics.com</span><br>
+            <span class="link-text">www.hopelmarlogistics.com</span>
+          </div>
         </div>
-        <div class="title">
-          <h1>QUOTATION</h1>
-          <p>Freight Forwarding &amp; Logistics</p>
+        <div class="meta-col">
+          <h1 class="q-title">QUOTATION</h1>
+          <table class="q-meta">
+            <tbody>
+              <tr><th>Date</th><td>${escapeHtml(formatDate(quotation.issuedAt || new Date().toISOString()))}</td></tr>
+              <tr><th>Quotation No.</th><td>${escapeHtml(quotation.quotationNo || '')}</td></tr>
+              <tr><th>RFQ No.</th><td>${escapeHtml(quotation.rfqNo || '')}</td></tr>
+              <tr><th>To</th><td>${toValue}</td></tr>
+              <tr><th>Attn</th><td>${escapeHtml(customer?.contactPerson || '')}</td></tr>
+              <tr><th>Phone</th><td>${escapeHtml(customer?.phone || '')}</td></tr>
+              <tr><th>Services</th><td>${escapeHtml(quotation.serviceType || '')}</td></tr>
+              <tr><th>Incoterm</th><td>${escapeHtml(quotation.incoterm || '')}</td></tr>
+            </tbody>
+          </table>
         </div>
       </header>
 
-      <table class="details">
-        <colgroup>
-          <col style="width:15%">
-          <col style="width:35%">
-          <col style="width:15%">
-          <col style="width:35%">
-        </colgroup>
-        <tbody>
-          <tr><th>Date</th><td>${escapeHtml(formatDate(quotation.issuedAt || new Date().toISOString()))}</td><th>Quotation No.</th><td>${escapeHtml(quotation.quotationNo)}</td></tr>
-          <tr><th>RFQ No.</th><td>${escapeHtml(quotation.rfqNo || '-')}</td><th>Incoterm</th><td>${escapeHtml(quotation.incoterm || '-')}</td></tr>
-          <tr><th>To</th><td>${escapeHtml(quotation.customerName)}${customer?.address ? `<br>${escapeHtml(customer.address)}` : ''}</td><th>Attn</th><td>${escapeHtml(customer?.contactPerson || '-')}</td></tr>
-          <tr><th>Phone</th><td>${escapeHtml(customer?.phone || '-')}</td><th>Services</th><td>${escapeHtml(quotation.serviceType)}</td></tr>
-          <tr><th>POL</th><td>${escapeHtml(quotation.origin)}</td><th>POD</th><td>${escapeHtml(quotation.destination)}</td></tr>
-          <tr><th>Valid Through</th><td colspan="3">${escapeHtml(formatDate(quotation.validUntil))}</td></tr>
-        </tbody>
-      </table>
-
-      <p class="intro">In response to your inquiry, we are pleased to submit our offer as below for your review and perusal:</p>
+      <p class="intro">In response to your inquiry, we are pleased to submit our offer as below for your review and perusal :</p>
 
       ${pricingContent}
 
-      <section class="terms">
-        <strong>Remarks:</strong>
-        <ol>
-          <li>Above rates are valid for general cargo only.</li>
-          <li>Above rates are subject to change with prior notice.</li>
-          <li>Above rates are subject to VAT 1.1% (applicable to freight).</li>
-          <li>Above rates are subject to VAT 11% (applicable to customs clearance only).</li>
-          <li>Above rates are excluding Marine Insurance (0.18% x TSI) + Adm USD 5 (Min USD 35).</li>
-          <li>We charged based on CBM or Weight (Ton), whichever is bigger.</li>
-          <li>Every Importer must have: Import License, NPWP (Tax ID), NIK (Customs Identification Number), and other Import Permits (if needed).</li>
-          <li>All transactions as refer to ILFA Terms and Conditions.</li>
-        </ol>
+      <section class="terms-wrap">
+        <div class="terms">
+          <strong>Remarks :</strong>
+          <ol>
+            <li>Above rates are valid for general cargo only</li>
+            <li>Above rates are subject to change with prior notice</li>
+            <li>Above rates are subject to VAT 1.1% (applicable to freight)</li>
+            <li>Above rates are subject to VAT 11% (applicable to customs clearance only)</li>
+            <li>Above rates are excluding Marine Insurance (0.18% x TSI) + Adm USD 5 (Min Usd 35)</li>
+            <li>We charged based on CBM or Weight (Ton) whichever is bigger</li>
+            <li>Every Importer must have : Import License, NPWP (Tax ID), NIK (Customs Identification Number), and others Import Permit (if needed)</li>
+            <li>All transactions as refer to ILFA Terms and Conditions</li>
+          </ol>
+        </div>
+        <p class="closing">Should you need further info or assist, please feel free to contact us.</p>
+        <footer class="signatures">
+          <div><p>Sincerely yours,</p><strong>YUNITA AMALIA</strong></div>
+          <div><p>Approved by,</p><span></span></div>
+        </footer>
       </section>
-      <p class="closing">Should you need further info or assist, please feel free to contact us.</p>
-      <footer class="signatures">
-        <div><p>Sincerely yours,</p><strong>YUNITA AMALIA</strong></div>
-        <div><p>Approved by,</p><span></span></div>
-      </footer>
     </main>`;
   const styles = `
-    @page { size: A4 portrait; margin: 12mm 13mm; }
+    @page {
+      size: A4 portrait;
+      margin: 11mm 12mm 16mm 12mm;
+      @bottom-left {
+        content: "MKT-QP01-FR01-00";
+        font: 8.5px 'Calibri', 'Carlito', Arial, sans-serif;
+        color: #111;
+      }
+      @bottom-right {
+        content: "Page | " counter(page);
+        font: 8.5px 'Calibri', 'Carlito', Arial, sans-serif;
+        color: #111;
+      }
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; color: #222; font: 10px Arial, sans-serif; }
+    body { margin: 0; color: #111; font: 9.5px/1.3 'Calibri', 'Carlito', 'Segoe UI', Arial, sans-serif; }
     .quotation { width: 100%; }
-    .letterhead { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #8a171a; padding-bottom: 8px; margin-bottom: 12px; }
-    .brand img { display: block; width: 185px; height: auto; margin-bottom: 5px; }
-    address { font-size: 8px; font-style: normal; line-height: 1.45; }
-    .title { text-align: right; padding-top: 10px; }
-    h1 { margin: 0; color: #8a171a; font-size: 21px; letter-spacing: 1.5px; }
-    .title p { margin: 4px 0 0; font-size: 9px; color: #555; }
-    table { width: 100%; border-collapse: collapse; }
-    .details th, .details td { border: 1px solid #777; padding: 5px 6px; text-align: left; vertical-align: top; }
-    .details th { width: 15%; background: #f1f1f1; font-weight: 700; }
-    .details td { width: 35%; }
-    .intro { margin: 12px 0 9px; line-height: 1.4; }
-    .charges { table-layout: fixed; font-size: 8px; }
-    .charges th, .charges td { border: 1px solid #777; padding: 5px 4px; vertical-align: top; overflow-wrap: anywhere; }
-    .charges thead tr:not(:first-child) { background: #eee; }
-    .charges thead th { text-align: center; }
-    .charges .section-title { background: #8a171a; color: #fff; font-size: 9px; letter-spacing: .5px; }
-    .rate-table { margin-bottom: 8px; font-size: 7.5px; }
+    .top-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; margin-bottom: 6px; }
+    .brand-col { width: 39%; }
+    .brand-col img { display: block; width: 170px; height: auto; margin-bottom: 8px; }
+    .addr { font-size: 9.5px; line-height: 1.35; color: #111; }
+    .link-text { color: #1155cc; text-decoration: underline; }
+    .meta-col { width: 58%; }
+    .q-title { margin: 0 0 4px; text-align: right; font-size: 26px; line-height: 1.05; font-weight: 700; letter-spacing: .3px; color: #000; }
+    .q-meta { width: 100%; border-collapse: collapse; font-size: 9.5px; }
+    .q-meta th, .q-meta td { border-top: 1px dotted #666; border-bottom: 1px dotted #666; padding: 3px 6px; text-align: left; vertical-align: top; }
+    .q-meta th { width: 28%; font-weight: 400; border-right: 1px solid #888; white-space: nowrap; }
+    .q-meta td { width: 72%; }
+    .intro { margin: 6px 0 4px; font-size: 9.5px; line-height: 1.35; }
+    table.charges { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 8.5px; margin-bottom: 9px; }
+    .charges th, .charges td { border: 1px solid #333; padding: 3px 5px; vertical-align: middle; overflow-wrap: break-word; }
+    .charges thead { display: table-header-group; }
+    .charges thead tr.band-row th { background: #808080; color: #fff; font-weight: 700; font-size: 9px; text-align: center; padding: 3.5px 5px; }
+    .charges thead tr.band-row th.band-spacer { background: #808080; }
+    .charges thead tr.col-row th { background: #808080; color: #fff; font-weight: 700; font-size: 8.5px; text-align: center; white-space: nowrap; padding: 3.5px 4px; }
+    .charges tbody td { min-height: 16px; }
+    .charges td.merged-note { text-align: left; padding: 4px 6px; }
     .number { text-align: right; white-space: nowrap; }
-    .charges tfoot th { text-align: right; }
-    .charges .total { background: #f5e8e8; font-weight: 700; }
-    .payment { margin: 8px 0 0; line-height: 1.4; }
-    .terms { margin-top: 10px; line-height: 1.35; }
-    .terms ol { margin: 4px 0 0; padding-left: 18px; }
-    .terms li { margin: 2px 0; }
-    .closing { margin-top: 9px; }
-    .signatures { display: flex; justify-content: space-between; margin-top: 18px; page-break-inside: avoid; }
-    .signatures div { width: 42%; min-height: 47px; }
-    .signatures p { margin: 0 0 28px; }
-    .signatures strong { text-decoration: underline; }
-    .signatures span { display: block; height: 38px; }
-    @media print { tr, .signatures { page-break-inside: avoid; } }
+    .ctr { text-align: center; }
+    .charges tfoot th { text-align: right; background: #f3f4f6; }
+    .charges .total { background: #e5e7eb; font-weight: 700; }
+    .terms-wrap { margin-top: 10px; page-break-inside: avoid; }
+    .terms { font-size: 9px; line-height: 1.4; }
+    .terms ol { margin: 3px 0 0; padding-left: 16px; }
+    .terms li { margin: 1.5px 0; }
+    .closing { margin: 10px 0 0; font-size: 9px; }
+    .signatures { display: flex; justify-content: space-between; margin-top: 14px; page-break-inside: avoid; }
+    .signatures div { width: 34%; }
+    .signatures p { margin: 0 0 38px; font-size: 9px; }
+    .signatures strong { font-size: 9px; font-weight: 400; text-transform: uppercase; }
+    .signatures span { display: block; height: 14px; }
+    @media print { tr, .terms-wrap, .signatures { page-break-inside: avoid; } }
   `;
   openPrintWindow(`Quotation - ${quotation.quotationNo}`, content, styles);
 };
@@ -459,28 +529,27 @@ export const printDocument = (
   ` : '';
 
   const styles = `
-          @page { size: A4; margin: 18mm; }
-          body { color: #0f172a; font: 14px Arial, sans-serif; margin: 0; }
-          header { border-bottom: 2px solid #1d4ed8; margin-bottom: 28px; padding-bottom: 16px; }
-          .company { color: #1d4ed8; font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
-          h1 { font-size: 24px; margin: 10px 0 4px; }
-          .reference { color: #475569; font-size: 13px; }
-          .document-header { align-items: flex-start; border-bottom: 3px solid #8a171a; display: flex; gap: 18px; justify-content: space-between; padding-bottom: 14px; }
+          @page { size: A4 portrait; margin: 14mm 15mm; }
+          * { box-sizing: border-box; }
+          body { color: #0f172a; font: 12px/1.4 Arial, sans-serif; margin: 0; }
+          .document-header { align-items: flex-start; border-bottom: 3px solid #8a171a; display: flex; gap: 18px; justify-content: space-between; margin-bottom: 18px; padding-bottom: 12px; }
           .brand { align-items: flex-start; display: flex; gap: 12px; max-width: 58%; }
           .brand img { display: block; height: auto; width: 155px; }
-          .brand .company { color: #8a171a; font-size: 9px; letter-spacing: .08em; }
-          .address { color: #6b7280; font-size: 7px; line-height: 1.5; margin-top: 5px; }
+          .brand .company { color: #8a171a; font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+          .address { color: #6b7280; font-size: 8px; line-height: 1.45; margin-top: 4px; }
           .document-title { max-width: 42%; text-align: right; }
-          .document-title h1 { color: #111827; font-size: 19px; margin: 0 0 6px; }
-          .document-title .reference { color: #6b7280; font-size: 9px; overflow-wrap: anywhere; }
+          .document-title h1 { color: #111827; font-size: 18px; margin: 0 0 5px; }
+          .document-title .reference { color: #475569; font-size: 10px; overflow-wrap: anywhere; }
           table { border-collapse: collapse; width: 100%; }
-          th, td { border-bottom: 1px solid #e2e8f0; padding: 12px 10px; text-align: left; vertical-align: top; }
-          th { color: #475569; font-size: 12px; font-weight: 600; width: 32%; }
-          td { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
-          .items { margin: 24px 0; table-layout: fixed; }
-          .items th { background: #ea580c; color: white; text-align: center; width: auto; }
-          .items td { border: 1px solid #cbd5e1; overflow-wrap: anywhere; }
-          footer { border-top: 1px solid #cbd5e1; color: #64748b; font-size: 10px; margin-top: 36px; padding-top: 10px; }
+          thead { display: table-header-group; }
+          th, td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; vertical-align: top; }
+          th { color: #475569; font-size: 11px; font-weight: 600; width: 32%; }
+          td { font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+          .items { margin: 16px 0 20px; table-layout: fixed; }
+          .items th { background: #8a171a; color: #fff; text-align: center; width: auto; font-size: 10.5px; border: 1px solid #8a171a; padding: 7px 6px; }
+          .items td { border: 1px solid #cbd5e1; overflow-wrap: anywhere; font-size: 10.5px; padding: 6px; }
+          footer { border-top: 1px solid #cbd5e1; color: #64748b; font-size: 9px; margin-top: 28px; padding-top: 8px; }
+          @media print { tr { page-break-inside: avoid; } }
         `;
   const content = `
         <header class="document-header">
@@ -532,7 +601,7 @@ const hopelmarBankBoxHtml = (isSoa = false, bankAccountKey?: BankAccountKey) => 
     <table class="bank-table">
       <tbody>
         <tr><td class="bk-label">COMPANY NAME</td><td class="bk-colon">:</td><td class="bk-val bold">${escapeHtml(bank.companyName)}</td></tr>
-        <tr><td class="bk-label">COMPANY ADDRESSS</td><td class="bk-colon">:</td><td class="bk-val">${bank.companyAddress}</td></tr>
+        <tr><td class="bk-label">COMPANY ADDRESS</td><td class="bk-colon">:</td><td class="bk-val">${bank.companyAddress}</td></tr>
         <tr><td class="bk-label">ACCOUNT No</td><td class="bk-colon">:</td><td class="bk-val bold">${escapeHtml(bank.accountNo)}</td></tr>
         <tr><td class="bk-label">BENEFICIARY BANK</td><td class="bk-colon">:</td><td class="bk-val">${escapeHtml(bank.bankName)}</td></tr>
         <tr><td class="bk-label">BENEFICIARY BANK ADDRESS</td><td class="bk-colon">:</td><td class="bk-val">${escapeHtml(bank.bankAddress)}</td></tr>
@@ -557,16 +626,17 @@ const fmDocumentBaseStyles = `
   .brand-col img { display: block; width: 180px; height: auto; margin-bottom: 6px; }
   .addr { font-size: 10.5px; line-height: 1.32; color: #4d4d4d; }
   .meta-col { width: 57%; }
-  .doc-title { margin: 28px 0 12px; text-align: center; padding-left: 22%; font-size: 26px; line-height: 1.08; font-weight: 700; letter-spacing: .2px; color: #000; font-family: 'Calibri', 'Carlito', 'Segoe UI', Arial, sans-serif; }
-  .meta-table { width: 100%; border-collapse: collapse; font-size: 11px; line-height: 1.25; }
-  .meta-table td { border-top: 1px solid #595959; border-bottom: 1px solid #595959; padding: 2px 3px; vertical-align: top; }
+  .doc-title { margin: 14px 0 10px; text-align: right; font-size: 25px; line-height: 1.08; font-weight: 700; letter-spacing: .4px; color: #000; font-family: 'Calibri', 'Carlito', 'Segoe UI', Arial, sans-serif; }
+  .meta-table { width: 100%; border-collapse: collapse; font-size: 10.5px; line-height: 1.3; }
+  .meta-table td { border-top: 1px solid #595959; border-bottom: 1px solid #595959; padding: 2.5px 4px; vertical-align: top; }
   .meta-table td.m-key { width: 27%; font-weight: 400; white-space: nowrap; }
   .meta-table td.m-sep { width: 3%; text-align: center; font-weight: 400; }
-  .meta-table td.m-val { width: 70%; font-weight: 400; }
-  .kurs-row { text-align: right; font-weight: 700; font-size: 10.5px; margin: 6px 2px 3px; }
+  .meta-table td.m-val { width: 70%; font-weight: 400; overflow-wrap: anywhere; }
+  .kurs-row { text-align: right; font-weight: 700; font-size: 10.5px; margin: 6px 2px 4px; }
   .main-table { width: 100%; border-collapse: collapse; border: 1.8px solid #000; font-size: 10px; }
-  .main-table th, .main-table td { border: 1px solid #000; padding: 2.5px 5px; vertical-align: middle; height: 17px; }
-  .main-table thead th { text-align: center; font-weight: 700; background: #fff; color: #800000; font-size: 10px; border-bottom: 1.5px solid #000; }
+  .main-table thead { display: table-header-group; }
+  .main-table th, .main-table td { border: 1px solid #000; padding: 3px 6px; vertical-align: middle; min-height: 18px; }
+  .main-table thead th { text-align: center; font-weight: 700; background: #fff; color: #800000; font-size: 10px; border-bottom: 1.5px solid #000; padding: 4px 5px; }
   .banner-row td { background: #808080 !important; color: #fff !important; font-weight: 700; text-align: center; font-size: 9.5px; padding: 3px 6px; letter-spacing: .15px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .cat-row td { font-weight: 700; background: #bfbfbf !important; color: #000; border-left: none; border-right: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .cat-row td:first-child { border-left: 1px solid #000; }
@@ -581,16 +651,16 @@ const fmDocumentBaseStyles = `
   .in-words-text { text-align: center; font-style: italic; font-size: 10px; line-height: 1.35; display: block; padding: 2px 8px; }
   .sum-label { font-weight: 700; text-align: right; padding-right: 6px !important; font-size: 10px; }
   .sum-full { background: #f2f2f2; font-weight: 700; }
-  .bank-box { margin-top: 8px; border: 1.5px solid #000; padding: 5px 8px; font-size: 9.5px; }
+  .bank-box { margin-top: 10px; border: 1.5px solid #000; padding: 6px 10px; font-size: 9.5px; page-break-inside: avoid; }
   .bank-intro { font-size: 8.5px; color: #595959; margin-bottom: 4px; }
   .bank-table { width: 100%; border-collapse: collapse; }
   .bank-table td { padding: 1.5px 3px; vertical-align: top; font-size: 9.5px; }
-  .bk-label { width: 31%; padding-left: 34px !important; }
+  .bk-label { width: 30%; padding-left: 12px !important; white-space: nowrap; }
   .bk-colon { width: 3%; text-align: center; }
-  .bk-val { width: 66%; }
+  .bk-val { width: 67%; }
   .bold { font-weight: 700; }
   .bank-note { margin-top: 6px; font-size: 8px; color: #404040; text-align: center; line-height: 1.3; }
-  .sig-block { margin-top: 16px; margin-left: 24px; width: 190px; text-align: center; page-break-inside: avoid; }
+  .sig-block { margin-top: 16px; margin-left: 16px; width: 190px; text-align: center; page-break-inside: avoid; }
   .sig-block p { margin: 0 0 46px; font-size: 10.5px; font-weight: 700; }
   .sig-block strong { font-size: 10.5px; font-weight: 700; }
   @media print { tr, .bank-box, .sig-block { page-break-inside: avoid; } }
@@ -671,7 +741,9 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
     if (sec.title.trim()) {
       bodyRowsHtml += `<tr class="cat-row"><td colspan="${Math.max(1, totalColSpan - 1)}">${escapeHtml(sec.title.trim())}</td><td class="ctr">${showIdrMarker ? 'IDR' : ''}</td></tr>`;
     }
+    let lineIndex = 0;
     sec.lines.forEach((line) => {
+      lineIndex += 1;
       const lineCcy = (line.currency || 'IDR').toUpperCase();
       const cells = displayCols.map((col) => {
         if (!col.field) {
@@ -697,7 +769,7 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
             return `<td class="num">${escapeHtml(line.amountIdr > 0 ? formatAcctNumber(line.amountIdr) : '-')}</td>`;
         }
       }).join('');
-      bodyRowsHtml += `<tr><td class="ctr"></td>${cells}</tr>`;
+      bodyRowsHtml += `<tr><td class="ctr">${lineIndex}</td>${cells}</tr>`;
     });
   });
 
@@ -754,7 +826,7 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
               <tr><td class="m-key">ATTN</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.attn || customer?.contactPerson || '-')}</td></tr>
               <tr><td class="m-key">AWB No</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.awbNo || job?.blNumber || '-')}</td></tr>
               <tr><td class="m-key">No. PENGAJUAN</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.pengajuanNo || job?.pibAjuNo || '-')}</td></tr>
-              <tr><td class="m-key"></td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.referenceNote || '')}</td></tr>
+              ${invoice.referenceNote ? `<tr><td class="m-key">REFERENCE</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(invoice.referenceNote)}</td></tr>` : ''}
             </tbody>
           </table>
         </div>
@@ -766,7 +838,20 @@ export const printInvoiceDocument = (invoice: Invoice, customer?: CustomerAccoun
         <thead>
           <tr>
             <th style="width:28px;">No</th>
-            ${displayCols.map((col) => `<th>${escapeHtml(col.label)}</th>`).join('')}
+            ${displayCols.map((col) => {
+              const colStyle = col.field === 'unitPrice'
+                ? ' style="width:110px;"'
+                : col.field === 'quantity'
+                  ? ' style="width:52px;"'
+                  : col.field === 'amountIdr'
+                    ? ' style="width:115px;"'
+                    : col.field === 'currency'
+                      ? ' style="width:56px;"'
+                      : col.field === 'exchangeRate'
+                        ? ' style="width:76px;"'
+                        : '';
+              return `<th${colStyle}>${escapeHtml(col.label)}</th>`;
+            }).join('')}
           </tr>
         </thead>
         <tbody>
@@ -838,10 +923,10 @@ export const printDebitNoteDocument = (
   const rowsHtml = Array.from({ length: minRows }, (_, idx) => {
     const item = items[idx];
     if (!item) {
-      return `<tr><td class="ctr">&nbsp;</td><td></td><td class="num"></td><td class="ctr"></td><td class="num">-</td></tr>`;
+      return `<tr><td class="ctr">&nbsp;</td><td></td><td class="num"></td><td class="ctr"></td><td class="num"></td></tr>`;
     }
     return `<tr>
-      <td class="ctr"></td>
+      <td class="ctr">${idx + 1}</td>
       <td>${escapeHtml(item.description)}</td>
       <td class="num">${escapeHtml(item.unitPrice > 0 ? formatAcctNumber(item.unitPrice) : '')}</td>
       <td class="ctr">${escapeHtml(item.quantity > 1 ? String(item.quantity) : '')}</td>
@@ -866,7 +951,6 @@ export const printDebitNoteDocument = (
               <tr><td class="m-key">ATTN</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(debitNote.attn || invoice?.attn || customer?.contactPerson || '-')}</td></tr>
               <tr><td class="m-key">AWB No</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(debitNote.awbNo || invoice?.awbNo || job?.blNumber || '-')}</td></tr>
               <tr><td class="m-key">No. PENGAJUAN</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(debitNote.pengajuanNo || invoice?.pengajuanNo || job?.pibAjuNo || '-')}</td></tr>
-              <tr><td class="m-key"></td><td class="m-sep">:</td><td class="m-val"></td></tr>
             </tbody>
           </table>
         </div>
@@ -886,16 +970,12 @@ export const printDebitNoteDocument = (
           ${shipmentHeader ? `<tr class="banner-row"><td colspan="5">${escapeHtml(shipmentHeader)}</td></tr>` : ''}
           ${rowsHtml}
           <tr>
-            <td colspan="2" rowspan="4" class="in-words-cell">
+            <td colspan="2" rowspan="3" class="in-words-cell">
               <span class="in-words-label">in words :</span>
               <span class="in-words-text">${escapeHtml(inWords)}</span>
             </td>
             <td colspan="2" class="sum-label">Total</td>
             <td class="num bold">${escapeHtml(formatAcctNumber(total))}</td>
-          </tr>
-          <tr>
-            <td colspan="2" class="sum-label">&nbsp;</td>
-            <td class="num"></td>
           </tr>
           <tr>
             <td colspan="2" class="sum-label">STAMP 10000</td>
@@ -952,13 +1032,13 @@ export const printSoaDocument = (soa: {
           ${hopelmarAddressHtml}
         </div>
         <div class="meta-col">
-          <h1 class="doc-title" style="font-size:21px;margin-top:26px;margin-bottom:12px;padding-left:0;text-align:right;">STATEMENT OF ACCOUNTS</h1>
+          <h1 class="doc-title" style="font-size:21px;margin-top:16px;margin-bottom:10px;">STATEMENT OF ACCOUNTS</h1>
           <table class="meta-table">
             <tbody>
-              <tr><td class="m-key" style="width:26%;">DATE</td><td class="m-val" style="width:74%;">${escapeHtml(formatDisplayDateId(soa.asOfDateIso))}</td></tr>
-              <tr><td class="m-key" style="width:26%;">TO</td><td class="m-val" style="width:74%;">${escapeHtml(soa.customerName)}</td></tr>
-              <tr><td class="m-key" style="width:26%;">ATTN</td><td class="m-val" style="width:74%;">${escapeHtml(soa.attn || '-')}</td></tr>
-              <tr><td class="m-key" style="width:26%;">CURRENCY</td><td class="m-val" style="width:74%;">IDR</td></tr>
+              <tr><td class="m-key">DATE</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(formatDisplayDateId(soa.asOfDateIso))}</td></tr>
+              <tr><td class="m-key">TO</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(soa.customerName)}</td></tr>
+              <tr><td class="m-key">ATTN</td><td class="m-sep">:</td><td class="m-val">${escapeHtml(soa.attn || '-')}</td></tr>
+              <tr><td class="m-key">CURRENCY</td><td class="m-sep">:</td><td class="m-val">IDR</td></tr>
             </tbody>
           </table>
         </div>
@@ -972,7 +1052,7 @@ export const printSoaDocument = (soa: {
             <th style="width:108px;">INVOICE NO.</th>
             <th>INVOICE<br>IDR</th>
             <th>DEBIT NOTE<br>IDR</th>
-            <th>BILING TOTAL<br>IDR</th>
+            <th>BILLING TOTAL<br>IDR</th>
             <th style="width:72px;">DUE DATE</th>
             <th>BALANCE</th>
           </tr>
@@ -1034,12 +1114,12 @@ export const printPettyCashReport = (entries: PettyCashEntry[], periodLabel: str
   const { rows, totals } = buildPettyCashReportRows(entries);
   const categoryLabels: Record<string, string> = {
     Transport: 'Transport',
-    Konsumsi: 'konsumsi',
+    Konsumsi: 'Konsumsi',
     ATK: 'ATK',
     Listrik: 'Listrik',
     Parkir: 'Parkir',
     Pantry: 'Pantry',
-    'Uang Makan': 'uang makan',
+    'Uang Makan': 'Uang Makan',
     'Lain-lain': 'Lain-lain',
   };
 
@@ -1112,7 +1192,8 @@ export const printPettyCashReport = (entries: PettyCashEntry[], periodLabel: str
     h1 { margin: 0; text-align: center; font-size: 14px; font-weight: 700; letter-spacing: .3px; }
     .period { margin: 2px 0 8px; text-align: center; font-size: 10.5px; font-weight: 700; }
     table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-    th, td { border: 1px solid #333; padding: 3px 4px; vertical-align: middle; overflow-wrap: anywhere; }
+    thead { display: table-header-group; }
+    th, td { border: 1px solid #333; padding: 3.5px 4.5px; vertical-align: middle; overflow-wrap: anywhere; }
     thead th { background: #f1f5f9; text-align: center; font-weight: 700; font-size: 8px; }
     .ctr { text-align: center; }
     .num { text-align: right; white-space: nowrap; }

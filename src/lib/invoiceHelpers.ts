@@ -38,13 +38,13 @@ export const BANK_ACCOUNT_OPTIONS: BankAccountOption[] = [
   },
   {
     key: 'mandiri_usd',
-    label: 'Bank Mandiri (USD) — [ISI NO. REKENING USD]',
+    label: 'Bank Mandiri (USD) — 165-00-1971.0616',
     currency: 'USD',
     companyName: 'PT. HOPELMAR INTERNASIONAL',
     companyAddress: 'Komplek Perkantoran Apartemen Permata Executive Lantai.2<br>R.5 Jl. Raya Pos Pengumben, Jakarta Barat 11550',
-    accountNo: '000-00-0000.0000 (USD - GANTI NO. REKENING)',
-    bankName: 'MANDIRI BANK (USD)',
-    bankAddress: 'CABANG BUSINESS PARK – KEBON JERUK JAKARTA BARAT',
+    accountNo: '165-00-1971.0616',
+    bankName: 'MANDIRI BANK',
+    bankAddress: 'CABANG BUSINESS PARK – KEBON JERUK.JAKARTA BARAT',
     swiftCode: 'BMRIIDJA',
   },
 ];

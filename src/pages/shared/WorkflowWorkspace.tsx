@@ -34,7 +34,11 @@ import {
 import { CustomerLegalDocuments } from '../../components/shared/CustomerLegalDocuments';
 import { InvoiceEditor } from '../../components/shared/InvoiceEditor';
 import { Modal } from '../../components/shared/Modal';
-import { createDefaultQuotationRateSections, QuotationRateEditor } from '../../components/shared/QuotationRateEditor';
+import {
+  createDefaultQuotationRateSections,
+  createEmptyQuotationRateSections,
+  QuotationRateEditor,
+} from '../../components/shared/QuotationRateEditor';
 import { BusinessMonitoringPage } from '../accounting/BusinessMonitoringPage';
 import { RolePageContent } from './RolePageContent';
 import type { RolePageViews } from './rolePageTypes';
@@ -163,7 +167,7 @@ const formatQuotationNo = (middle: string, sequence: string) => {
   const cleanMiddle = middle.trim().replace(/^-+|-+$/g, '');
   return cleanMiddle ? `QUO-HPL-${cleanMiddle}-${sequence}` : `QUO-HPL-${sequence}`;
 };
-const QUOTATION_DRAFT_PREFIX = 'hopelmar.quotation-draft.';
+const QUOTATION_DRAFT_PREFIX = 'hopelmar.quotation-draft.v3.';
 const quotationDraftKey = (userId: string) => `${QUOTATION_DRAFT_PREFIX}${userId}`;
 let handledInitialReloadDraftCleanup = false;
 const isExplicitPageReload = () => {
@@ -239,29 +243,28 @@ const isQuotationFormState = (value: unknown): value is Partial<QuotationFormSta
 );
 const createQuotationFormState = (customers: CustomerAccount[]): QuotationFormState => ({
   customerId: customers[0]?.id || '',
-  manualCustomerName: 'PT Sumber Alfaria Tbk',
-  manualCustomerAddress: 'Alfa Tower Lt. 12, Jl. Jalur Sutera Barat Kav. 7-9, Tangerang',
+  manualCustomerName: '',
+  manualCustomerAddress: '',
   customerType: 'regular',
-  salesPic: 'Yunita',
-  rfqNo: 'RFQ-SUMBER-ALFARIA-2026-001',
-  quotationNoMiddle: 'AIR-FREIGHT',
-  incoterm: 'CIF',
-  serviceType: 'Air Freight',
-  cargoDescription: 'General Cargo - 6 KG',
-  origin: 'Indonesia',
-  destination: 'China',
-  totalSellingEst: 15600000,
-  totalCostEst: 12480000,
-  validUntil: '2027-01-31',
-  paymentTerms: '30 Days after invoice',
-  notes: 'All rates are quoted for the above cargo and shipment route.',
-  rateSections: createDefaultQuotationRateSections(),
+  salesPic: '',
+  rfqNo: '',
+  quotationNoMiddle: '',
+  incoterm: '',
+  serviceType: '',
+  cargoDescription: '',
+  origin: '',
+  destination: '',
+  totalSellingEst: 0,
+  totalCostEst: 0,
+  validUntil: '',
+  paymentTerms: '',
+  notes: '',
+  rateSections: createEmptyQuotationRateSections(),
 });
 const restoreQuotationFormState = (
   userId: string | undefined,
   defaults: QuotationFormState,
 ): QuotationFormState => {
-  clearQuotationDraftOnReload();
   if (!userId) return defaults;
   try {
     const savedDraft = window.sessionStorage.getItem(quotationDraftKey(userId));
@@ -860,10 +863,10 @@ export const WorkflowWorkspace: React.FC = () => {
         });
         setCustomerDocumentCounts(counts);
         customers.forEach((customer) => {
-          updateCustomerLegalStatus(
-            customer.id,
-            (counts[customer.accountCode] || 0) > 0,
-          );
+          const hasDocuments = (counts[customer.accountCode] || 0) > 0;
+          if (Boolean(customer.npwpVerified) !== hasDocuments) {
+            updateCustomerLegalStatus(customer.id, hasDocuments);
+          }
         });
       } catch (error) {
         console.error('Failed to synchronize customer legality status.', error);
@@ -1180,7 +1183,13 @@ export const WorkflowWorkspace: React.FC = () => {
     if (role === 'admin_invoice') {
       invoices.filter((item) => item.outstandingBalance > 0
         && (item.status === 'unpaid' || item.status === 'partial' || item.status === 'overdue')).forEach((item) => {
-        push(`invoice-${item.id}-${item.status}`, 'Invoice belum lunas', `${item.invoiceNo} · ${item.customerName} · Sisa ${currency(item.outstandingBalance)}.`, 'soa');
+        const overdue = isInvoiceOverdue(item.dueDate, item.outstandingBalance);
+        push(
+          `invoice-${item.id}-${overdue ? 'overdue' : item.status}`,
+          overdue ? 'Invoice lewat jatuh tempo (SOA)' : 'Invoice belum lunas',
+          `${item.invoiceNo} · ${item.customerName} · Sisa ${currency(item.outstandingBalance)}.`,
+          'soa',
+        );
       });
     }
 
@@ -1221,8 +1230,21 @@ export const WorkflowWorkspace: React.FC = () => {
         }
       });
     }
+    if (role === 'admin_invoice') {
+      invoices.forEach((inv) => {
+        if ([inv.invoiceNo, inv.jobNo, inv.customerName].some((value) => String(value ?? '').toLowerCase().includes(term))) {
+          const overdue = isInvoiceOverdue(inv.dueDate, inv.outstandingBalance);
+          results.push({
+            id: `invoice-${inv.id}`,
+            label: inv.invoiceNo,
+            detail: `${inv.customerName} · ${overdue ? 'Lewat jatuh tempo (Buka SOA)' : inv.status}`,
+            tab: overdue ? 'soa' : 'billing',
+          });
+        }
+      });
+    }
     return results.slice(0, 10);
-  }, [customers, globalSearch, jobs, quotations, role]);
+  }, [customers, globalSearch, invoices, jobs, quotations, role]);
   if (!role) return null;
 
   const roleTitle = roleTitles[role];
@@ -1236,6 +1258,17 @@ export const WorkflowWorkspace: React.FC = () => {
       .reduce((total, bill) => total + bill.amount, 0);
     return margin + revenue - (vendorCost || job.costingTotal);
   }, 0);
+
+  const openInvoiceInSoa = (invoice: Invoice, overdueOnly = true) => {
+    setSoaCustomerFilter(invoice.customerName);
+    setSoaAttnOverride('');
+    setSoaStatusFilter(overdueOnly ? 'overdue' : 'all');
+    setSoaFromMonth('');
+    setSoaToMonth('');
+    setSoaSearch('');
+    setSoaPage(1);
+    setActiveTab('soa');
+  };
 
   const runAction = (action: () => void): boolean => {
     setActionError('');
@@ -1499,7 +1532,7 @@ export const WorkflowWorkspace: React.FC = () => {
         totalSellingEst: 0,
         totalCostEst: 0,
         notes: '',
-        rateSections: createDefaultQuotationRateSections(),
+        rateSections: createEmptyQuotationRateSections(),
       }));
       setSuccessMessage(quotationConfirmationAction === 'draft'
         ? 'Quotation disimpan sebagai Draft.'
@@ -1845,7 +1878,7 @@ export const WorkflowWorkspace: React.FC = () => {
     return (
     <div className="space-y-5">
       <Panel title={editingQuotationId ? 'Edit quotation' : 'Buat quotation'} subtitle="Simpan quotation sebagai Draft saat belum final; kirim ke Sales Support setelah quotation fix.">
-        <form ref={quotationFormElementRef} id="quotation-form" onSubmit={handleCreateQuotation} className="space-y-6">
+        <form ref={quotationFormElementRef} id="quotation-form" data-form-draft-managed="state" onSubmit={handleCreateQuotation} className="space-y-6">
           <div className="flex flex-wrap items-start justify-between gap-5 border-b-4 border-orange-500 pb-4">
             <div className="rounded-lg bg-slate-50 p-4">
               <p className="text-sm font-black text-blue-800">PT Hopelmar International</p>
@@ -5022,23 +5055,30 @@ export const WorkflowWorkspace: React.FC = () => {
                           <td className="p-3 text-right font-semibold text-emerald-700">{currency(invoice.totalPaid)}</td>
                           <td className="p-3 text-right font-bold text-rose-700">{currency(invoice.outstandingBalance)}</td>
                           <td className="p-3">
-                            <span className={`inline-flex rounded-full px-2.5 py-1 text-[10px] font-bold ${
-                              isInvoiceOverdue(invoice.dueDate, invoice.outstandingBalance)
-                                ? 'bg-rose-50 text-rose-700'
-                                : invoice.outstandingBalance <= 0
+                            {isInvoiceOverdue(invoice.dueDate, invoice.outstandingBalance) ? (
+                              <button
+                                type="button"
+                                onClick={() => openInvoiceInSoa(invoice, true)}
+                                title="Term sudah lewat — klik untuk buka langsung di SOA"
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-[10px] font-bold text-rose-700 ring-1 ring-rose-200 transition hover:bg-rose-100"
+                              >
+                                Jatuh tempo → SOA
+                              </button>
+                            ) : (
+                              <span className={`inline-flex rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                                invoice.outstandingBalance <= 0
                                   ? 'bg-emerald-50 text-emerald-700'
                                   : invoice.totalPaid > 0
                                     ? 'bg-amber-50 text-amber-800'
                                     : 'bg-slate-100 text-slate-700'
-                            }`}>
-                              {isInvoiceOverdue(invoice.dueDate, invoice.outstandingBalance)
-                                ? 'Jatuh tempo'
-                                : invoice.outstandingBalance <= 0
+                              }`}>
+                                {invoice.outstandingBalance <= 0
                                   ? 'Lunas'
                                   : invoice.totalPaid > 0
                                     ? 'Dibayar sebagian'
                                     : 'Belum lunas'}
-                            </span>
+                              </span>
+                            )}
                           </td>
                           <td className="p-3">
                             <div className="flex flex-wrap justify-end gap-1.5">
@@ -5049,6 +5089,15 @@ export const WorkflowWorkspace: React.FC = () => {
                               >
                                 {expandedInvoiceId === invoice.id ? 'Tutup' : 'Rincian'}
                               </button>
+                              {isInvoiceOverdue(invoice.dueDate, invoice.outstandingBalance) && (
+                                <button
+                                  type="button"
+                                  onClick={() => openInvoiceInSoa(invoice, true)}
+                                  className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 font-bold text-rose-700 hover:bg-rose-100"
+                                >
+                                  Lihat SOA
+                                </button>
+                              )}
                               {invoice.outstandingBalance > 0 && (
                                 <button
                                   type="button"
@@ -5899,13 +5948,20 @@ export const WorkflowWorkspace: React.FC = () => {
                             <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                               {invoice.paidDate ? formatDisplayDateId(invoice.paidDate) : 'Lunas'}
                             </span>
+                          ) : overdue ? (
+                            <button
+                              type="button"
+                              onClick={() => openInvoiceInSoa(invoice, true)}
+                              title="Term sudah lewat — klik untuk buka di SOA"
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100"
+                            >
+                              {isPartial ? 'Sebagian · SOA' : 'Jatuh Tempo → SOA'}
+                            </button>
                           ) : (
                             <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${
                               isPartial
                                 ? 'bg-amber-50 text-amber-800'
-                                : overdue
-                                  ? 'bg-rose-50 text-rose-700'
-                                  : 'bg-slate-100 text-slate-700'
+                                : 'bg-slate-100 text-slate-700'
                             }`}>
                               {isPartial ? 'Sebagian' : 'Belum Lunas'}
                             </span>
@@ -5913,13 +5969,24 @@ export const WorkflowWorkspace: React.FC = () => {
                         </td>
                         <td className="p-2.5 text-slate-600">{invoice.paymentNotes || '-'}</td>
                         <td className="p-2.5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => openPaymentModal(invoice)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
-                          >
-                            <Pencil className="h-3 w-3" /> Update
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {overdue && (
+                              <button
+                                type="button"
+                                onClick={() => openInvoiceInSoa(invoice, true)}
+                                className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                              >
+                                SOA
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openPaymentModal(invoice)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                            >
+                              <Pencil className="h-3 w-3" /> Update
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -7485,11 +7552,29 @@ export const WorkflowWorkspace: React.FC = () => {
       onNewQuotation={(role === 'sales_marketing' || role === 'sales_support') && activeTab !== 'dashboard' ? () => setActiveTab('quotations') : undefined}
       onNavigateHome={() => setActiveTab('dashboard')}
       notifications={workspaceNotifications}
-      onSelectNotification={(notification) => setActiveTab(notification.tab)}
+      onSelectNotification={(notification) => {
+        if (notification.tab === 'soa' && notification.id.startsWith('invoice-')) {
+          const matchedInvoice = invoices.find((inv) => notification.id.startsWith(`invoice-${inv.id}-`));
+          if (matchedInvoice) {
+            openInvoiceInSoa(matchedInvoice, isInvoiceOverdue(matchedInvoice.dueDate, matchedInvoice.outstandingBalance));
+            return;
+          }
+        }
+        setActiveTab(notification.tab);
+      }}
       searchValue={globalSearch}
       onSearchChange={setGlobalSearch}
       searchResults={globalSearchResults}
-      onSelectSearchResult={(result) => setActiveTab(result.tab)}
+      onSelectSearchResult={(result) => {
+        if (result.tab === 'soa' && result.id.startsWith('invoice-')) {
+          const matchedInvoice = invoices.find((inv) => `invoice-${inv.id}` === result.id);
+          if (matchedInvoice) {
+            openInvoiceInSoa(matchedInvoice, true);
+            return;
+          }
+        }
+        setActiveTab(result.tab);
+      }}
     >
       {activeTab !== 'job-history' && activeTab !== 'dashboard' && (
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-gradient-to-r from-white via-white to-slate-50 px-5 py-4 shadow-sm">

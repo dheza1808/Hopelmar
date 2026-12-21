@@ -24,6 +24,7 @@ import {
   createEmptyInvoiceLine,
   defaultInvoiceColumns,
   extractCreditTermDays,
+  getBankAccountOption,
   getInvoiceSectionColumns,
   numberToIndonesianWords,
   toIsoDate,
@@ -633,6 +634,14 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
               <option key={opt.key} value={opt.key}>{opt.label}</option>
             ))}
           </select>
+          {(() => {
+            const selectedBank = getBankAccountOption(bankAccountKey);
+            return (
+              <p className="mt-1 text-[11px] font-normal text-slate-500">
+                Dicetak di invoice: <span className="font-semibold text-slate-700">{selectedBank.bankName}</span> • No. Rek <span className="font-semibold text-slate-700">{selectedBank.accountNo}</span> ({selectedBank.currency}) • SWIFT <span className="font-semibold text-slate-700">{selectedBank.swiftCode}</span>
+              </p>
+            );
+          })()}
         </label>
       </div>
 

@@ -1,5 +1,3 @@
-import { flushSync } from 'react-dom';
-
 type StoredControl =
   | { kind: 'value'; value: string }
   | { kind: 'values'; value: string[] }
@@ -143,9 +141,9 @@ const restoreForm = (
 
     if (savedControl.kind === 'checked' && element instanceof HTMLInputElement) {
       if (element.type === 'checkbox' && element.checked !== savedControl.value) {
-        flushSync(() => element.click());
+        element.click();
       } else if (element.type === 'radio' && savedControl.value && !element.checked) {
-        flushSync(() => element.click());
+        element.click();
       }
       return;
     }
@@ -154,7 +152,7 @@ const restoreForm = (
       Array.from(element.options).forEach((option) => {
         option.selected = selectedValues.has(option.value);
       });
-      flushSync(() => element.dispatchEvent(new Event('change', { bubbles: true })));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
       return;
     }
     if (savedControl.kind !== 'value') return;
@@ -162,10 +160,10 @@ const restoreForm = (
     const prototype = Object.getPrototypeOf(element);
     const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
     setter?.call(element, savedControl.value);
-    flushSync(() => element.dispatchEvent(new Event(
+    element.dispatchEvent(new Event(
       element instanceof HTMLSelectElement ? 'change' : 'input',
       { bubbles: true },
-    )));
+    ));
   });
   window.setTimeout(() => {
     delete form.dataset.restoringFormDraft;
@@ -217,12 +215,22 @@ export const installFormDraftPersistence = (
     ...Array.from(root.querySelectorAll('form')),
   ];
 
+  let scanScheduled = false;
+  const pendingWrites = new Map<HTMLFormElement, number>();
+
   const scanForms = () => {
+    scanScheduled = false;
     getForms().forEach((form, index) => {
       if (form.dataset.formDraftManaged === 'state') return;
       const formKey = getFormKey(form, index);
       restoreForm(form, getDraftStorageKey(userId, scope, formKey), onNotice);
     });
+  };
+
+  const scheduleScanForms = () => {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    window.requestAnimationFrame(scanForms);
   };
 
   const writeDraft = (form: HTMLFormElement) => {
@@ -237,6 +245,23 @@ export const installFormDraftPersistence = (
     }
   };
 
+  const scheduleWriteDraft = (form: HTMLFormElement, immediate = false) => {
+    const existingTimer = pendingWrites.get(form);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      pendingWrites.delete(form);
+    }
+    if (immediate) {
+      writeDraft(form);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      pendingWrites.delete(form);
+      writeDraft(form);
+    }, 250);
+    pendingWrites.set(form, timer);
+  };
+
   const handleInput = (event: Event) => {
     if (!(event.target instanceof Element)) return;
     const form = event.target.closest('form');
@@ -245,7 +270,7 @@ export const installFormDraftPersistence = (
       || form.dataset.restoringFormDraft
       || form.dataset.formDraftManaged === 'state'
     ) return;
-    writeDraft(form);
+    scheduleWriteDraft(form, event.type === 'change');
   };
 
   const handleSubmit = (event: Event) => {
@@ -253,6 +278,11 @@ export const installFormDraftPersistence = (
       !(event.target instanceof HTMLFormElement)
       || event.target.dataset.formDraftManaged === 'state'
     ) return;
+    const existingTimer = pendingWrites.get(event.target);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      pendingWrites.delete(event.target);
+    }
     lastSubmittedForm = event.target;
     lastSubmittedAt = Date.now();
   };
@@ -260,6 +290,11 @@ export const installFormDraftPersistence = (
   const handleClear = (event: Event) => {
     if (!(event.target instanceof HTMLFormElement)) return;
     const form = event.target;
+    const existingTimer = pendingWrites.get(form);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      pendingWrites.delete(form);
+    }
     const storageKey = form.dataset.formDraftStorageKey;
     if (!storageKey) return;
     try {
@@ -274,12 +309,33 @@ export const installFormDraftPersistence = (
   root.addEventListener('submit', handleSubmit, true);
   root.addEventListener(CLEAR_DRAFT_EVENT, handleClear);
 
-  const observer = new MutationObserver(scanForms);
+  const hasFormNodes = (nodes: NodeList) => {
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (!(node instanceof Element)) continue;
+      if (node.tagName === 'FORM' || node.querySelector('form')) return true;
+    }
+    return false;
+  };
+
+  const observer = new MutationObserver((mutations) => {
+    for (let i = 0; i < mutations.length; i += 1) {
+      if (mutations[i].addedNodes.length > 0 && hasFormNodes(mutations[i].addedNodes)) {
+        scheduleScanForms();
+        break;
+      }
+    }
+  });
   observer.observe(root, { childList: true, subtree: true });
   scanForms();
 
   return () => {
     observer.disconnect();
+    pendingWrites.forEach((timer, form) => {
+      window.clearTimeout(timer);
+      if (root.contains(form)) writeDraft(form);
+    });
+    pendingWrites.clear();
     root.removeEventListener('input', handleInput);
     root.removeEventListener('change', handleInput);
     root.removeEventListener('submit', handleSubmit, true);

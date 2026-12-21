@@ -6,7 +6,15 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const allowedRoles = new Set(['sales_marketing', 'sales_support', 'exim', 'admin_invoice', 'super_admin']);
+const allowedRoles = new Set([
+  'sales_marketing',
+  'sales_support',
+  'exim',
+  'admin_invoice',
+  'accounting',
+  'bod',
+  'super_admin',
+]);
 
 Deno.serve(async (request: Request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
@@ -58,7 +66,7 @@ Deno.serve(async (request: Request) => {
       email,
       password,
       email_confirm: true,
-      user_metadata: { full_name: fullName, username },
+      user_metadata: { full_name: fullName, username, role },
     });
     if (createError || !created.user) return json(200, { error: createError?.message || 'Gagal membuat akun.' });
     const { error: profileUpsertError } = await adminClient.from('profiles').upsert({

@@ -35,6 +35,7 @@ export const roleNavItems: Record<
   sales_support: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'job-history', label: 'Riwayat Job Order', icon: History },
+    { id: 'customers', label: 'Master Customer', icon: Users },
     { id: 'quotations', label: 'Quotation', icon: FileText },
     { id: 'job-orders', label: 'Job Order', icon: BriefcaseBusiness },
     { id: 'extra-costs', label: 'Biaya Tambahan', icon: Coins },
