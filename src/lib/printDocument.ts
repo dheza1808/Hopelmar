@@ -244,21 +244,20 @@ export const printQuotationDocument = (quotation: Quotation, customer?: Customer
 
       ${pricingContent}
 
-      ${quotation.paymentTerms ? `<p class="payment"><strong>Payment Conditions:</strong> ${escapeHtml(quotation.paymentTerms)}</p>` : ''}
-      ${quotation.cargoDescription ? `<p class="payment"><strong>Cargo Description:</strong> ${escapeHtml(quotation.cargoDescription)}</p>` : ''}
       <section class="terms">
         <strong>Remarks:</strong>
         <ol>
           <li>Above rates are valid for general cargo only.</li>
           <li>Above rates are subject to change with prior notice.</li>
-          <li>Above rates are subject to VAT 11%.</li>
+          <li>Above rates are subject to VAT 1.1% (applicable to freight).</li>
+          <li>Above rates are subject to VAT 11% (applicable to customs clearance only).</li>
           <li>Above rates are excluding Marine Insurance (0.18% x TSI) + Adm USD 5 (Min USD 35).</li>
           <li>We charged based on CBM or Weight (Ton), whichever is bigger.</li>
           <li>Every Importer must have: Import License, NPWP (Tax ID), NIK (Customs Identification Number), and other Import Permits (if needed).</li>
-          <li>All transactions are subject to ILFA Terms and Conditions.</li>
+          <li>All transactions as refer to ILFA Terms and Conditions.</li>
         </ol>
       </section>
-      <p class="closing">Should you need further information or assistance, please feel free to contact us.</p>
+      <p class="closing">Should you need further info or assist, please feel free to contact us.</p>
       <footer class="signatures">
         <div><p>Sincerely yours,</p><strong>YUNITA AMALIA</strong></div>
         <div><p>Approved by,</p><span></span></div>

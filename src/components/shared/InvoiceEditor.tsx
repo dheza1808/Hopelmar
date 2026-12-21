@@ -77,7 +77,7 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
     return match?.id || (existingInvoice?.customerName ? 'other' : customers[0]?.id || 'other');
   });
   const [manualBillTo, setManualBillTo] = useState(
-    existingInvoice?.customerName || job?.customerName || '',
+    existingInvoice?.customerName || job?.customerName || (!customer && !job ? 'PT. MULTI SURYA TUNGGAL' : ''),
   );
   const activeCustomer = useMemo(
     () => customer || (selectedCustomerId !== 'other' ? customers.find((c) => c.id === selectedCustomerId) : undefined),
@@ -100,15 +100,15 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
   );
   const [issueDate, setIssueDate] = useState(initialIssueDate);
   const [dueDate, setDueDate] = useState(initialDueDate);
-  const [attn, setAttn] = useState(existingInvoice?.attn ?? customer?.contactPerson ?? '');
-  const [awbNo, setAwbNo] = useState(existingInvoice?.awbNo ?? job?.blNumber ?? '');
-  const [pengajuanNo, setPengajuanNo] = useState(existingInvoice?.pengajuanNo ?? job?.pibAjuNo ?? '');
-  const [referenceNote, setReferenceNote] = useState(existingInvoice?.referenceNote ?? '');
+  const [attn, setAttn] = useState(existingInvoice?.attn ?? customer?.contactPerson ?? (!job ? 'BAPAK RAGA' : ''));
+  const [awbNo, setAwbNo] = useState(existingInvoice?.awbNo ?? job?.blNumber ?? (!job ? '160-14278950' : ''));
+  const [pengajuanNo, setPengajuanNo] = useState(existingInvoice?.pengajuanNo ?? job?.pibAjuNo ?? (!job ? '000020HOP12920261124000430' : ''));
+  const [referenceNote, setReferenceNote] = useState(existingInvoice?.referenceNote ?? (!job ? 'Demo shipment - full field preview' : ''));
   const [shipmentHeader, setShipmentHeader] = useState(
     existingInvoice?.shipmentHeader
       || (job
         ? `${(job.shipmentType || '').toUpperCase()}-${(job.serviceType || job.mode || '').toUpperCase()} . ${job.customerName.toUpperCase()} . ${(job.origin || '').toUpperCase()} - ${(job.destination || '').toUpperCase()}`
-        : ''),
+        : (!job ? 'IM-AIR FREIGHT 6 KG JAS . IPC INFORMATION SYSTEMS . NEW YORK - JAKARTA' : '')),
   );
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
     existingInvoice?.paymentMethod
@@ -118,16 +118,16 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
     existingInvoice?.bankAccountKey || 'mandiri_idr',
   );
   const [insurance, setInsurance] = useState<InvoiceInsurance>(() => ({
-    enabled: existingInvoice?.insurance?.enabled ?? false,
+    enabled: existingInvoice?.insurance?.enabled ?? (!job ? true : false),
     currency: existingInvoice?.insurance?.currency ?? 'USD',
     minAmount: existingInvoice?.insurance?.minAmount ?? 35,
-    tsiAmount: existingInvoice?.insurance?.tsiAmount ?? 0,
+    tsiAmount: existingInvoice?.insurance?.tsiAmount ?? (!job ? 51637089.86 : 0),
     percentage: existingInvoice?.insurance?.percentage ?? 0.18,
-    amountIdr: existingInvoice?.insurance?.amountIdr ?? 0,
+    amountIdr: existingInvoice?.insurance?.amountIdr ?? (!job ? 750000 : 0),
   }));
 
   const [currencyRates, setCurrencyRates] = useState<Record<string, number>>(
-    existingInvoice?.currencyRates || { USD: 16000 },
+    existingInvoice?.currencyRates || (!job ? { USD: 19000 } : { USD: 16000 }),
   );
   const [newKursCurrency, setNewKursCurrency] = useState('USD');
   const [newKursValue, setNewKursValue] = useState<number>(16000);
@@ -164,6 +164,7 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
   });
 
   const [vatPreset, setVatPreset] = useState<VatPreset>(() => {
+    if (!existingInvoice && !job) return '1.1';
     if (!existingInvoice || !existingInvoice.taxAmount) return '0';
     if (existingInvoice.vatRate === 1.1) return '1.1';
     if (existingInvoice.vatRate === 11) return '11';
@@ -172,7 +173,7 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
   });
   const [manualVatTaxBase, setManualVatTaxBase] = useState<number>(existingInvoice?.vatTaxBase ?? existingInvoice?.subtotal ?? 0);
   const [manualVatAmount, setManualVatAmount] = useState<number>(existingInvoice?.taxAmount ?? 0);
-  const [useStamp, setUseStamp] = useState<boolean>((existingInvoice?.stampFee ?? 0) > 0);
+  const [useStamp, setUseStamp] = useState<boolean>((existingInvoice?.stampFee ?? (!job ? 10000 : 0)) > 0);
   const [stampFee, setStampFee] = useState<number>(existingInvoice?.stampFee || 10000);
   const [customInWords, setCustomInWords] = useState<string>('');
   const [draggedColumn, setDraggedColumn] = useState<{ sectionId: string; columnId: string } | null>(null);

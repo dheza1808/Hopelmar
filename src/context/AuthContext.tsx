@@ -47,6 +47,7 @@ import {
   isSupabaseConfigured,
   supabase,
 } from '../lib/supabase';
+import { createDefaultQuotationRateSections } from '../components/shared/QuotationRateEditor';
 
 export interface InvoiceDraftInput {
   customerName?: string;
@@ -178,13 +179,44 @@ interface AuthContextType {
   ) => void;
 }
 
+const initialQuotationDemo: Quotation[] = [{
+  id: 'quo-demo-sumber-alfaria-2026',
+  quotationNo: 'QUO-HPL-2026-0001',
+  rfqNo: 'RFQ-SUMBER-ALFARIA-2026-001',
+  incoterm: 'CIF',
+  customerId: 'c-1',
+  customerName: 'PT Sumber Alfaria Tbk',
+  origin: 'Indonesia',
+  destination: 'China',
+  serviceType: 'Air Freight',
+  cargoDescription: 'General Cargo - 6 KG',
+  totalSellingEst: 15600000,
+  totalCostEst: 12480000,
+  estimatedMargin: 3120000,
+  status: 'Waiting Confirmation',
+  validUntil: '2027-01-31',
+  issuedAt: '2026-12-21',
+  paymentTerms: '30 Days',
+  notes: 'Air freight quotation for 6 KG general cargo.',
+  salesPic: 'Yunita',
+  subtotal: 15600000,
+  taxAmount: 0,
+  rateSections: createDefaultQuotationRateSections(),
+  customerType: 'regular',
+  workflowStage: 'customer_review',
+  revisionNumber: 0,
+}];
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 function usePersistentState<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>] {
   const [value, setValue] = useState<T>(() => {
     try {
       const saved = window.localStorage.getItem(`hopelmar.${key}`);
-      return saved ? JSON.parse(saved) as T : initialValue;
+      if (!saved) return initialValue;
+      const parsed = JSON.parse(saved) as T;
+      if (key === 'quotations' && Array.isArray(parsed) && parsed.length === 0) return initialValue;
+      return parsed;
     } catch (error) {
       console.error(`Failed to load local workflow data "${key}".`, error);
       return initialValue;
@@ -283,7 +315,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [jobs, setJobs] = usePersistentState<Job[]>('jobs', initialAssignedJobs.map(toJob));
   const [documents, setDocuments] = usePersistentState<JobDocument[]>('documents', []);
   const [invoices, setInvoices] = usePersistentState<Invoice[]>('invoices', []);
-  const [quotations, setQuotations] = usePersistentState<Quotation[]>('quotations', []);
+  const [quotations, setQuotations] = usePersistentState<Quotation[]>('quotations', initialQuotationDemo);
   const [pnlReports, setPnlReports] = usePersistentState<PnlReport[]>('pnl-reports', []);
   const [vendors, setVendors] = usePersistentState<Vendor[]>('vendors', []);
   const [vendorBills, setVendorBills] = usePersistentState<VendorBill[]>('vendor-bills', []);

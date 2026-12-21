@@ -166,17 +166,69 @@ export const createDefaultInvoiceSections = (
   }
 
   if (lines.length === 0) {
-    lines.push(createEmptyInvoiceLine());
+    lines.push({
+      description: 'AIR FREIGHT',
+      currency: 'USD',
+      exchangeRate: 19000,
+      unitPrice: 247.2,
+      quantity: 1,
+      amountIdr: 4696800,
+    });
+    lines.push({
+      description: 'FSC',
+      currency: 'USD',
+      exchangeRate: 19000,
+      unitPrice: 22.2,
+      quantity: 1,
+      amountIdr: 421800,
+    });
   }
 
-  return [
-    {
-      id: `sec-${Date.now()}`,
-      title: job?.incoterm ? job.incoterm.toUpperCase() : 'CUSTOMS CLEARANCE',
-      columns: defaultInvoiceColumns.map((col) => ({ ...col })),
-      lines,
-    },
-  ];
+  if (!job && !quotation) {
+    return [
+      {
+        id: `sec-freight-${Date.now()}`,
+        title: 'AIR FREIGHT',
+        columns: defaultInvoiceColumns.map((col) => ({ ...col })),
+        lines,
+      },
+      {
+        id: `sec-exwork-${Date.now()}`,
+        title: 'EXWORK',
+        columns: defaultInvoiceColumns.map((col) => ({ ...col })),
+        lines: [
+          { description: 'WAREHOUSE TRANSFER', currency: 'USD', exchangeRate: 19000, unitPrice: 50, quantity: 1, amountIdr: 950000 },
+          { description: 'HANDLING', currency: 'USD', exchangeRate: 19000, unitPrice: 85, quantity: 1, amountIdr: 1615000 },
+          { description: 'PICK UP', currency: 'USD', exchangeRate: 19000, unitPrice: 270, quantity: 1, amountIdr: 5130000 },
+          { description: 'HAND, AES, HSF', currency: 'USD', exchangeRate: 19000, unitPrice: 150, quantity: 1, amountIdr: 2850000 },
+          { description: 'TRANSFER', currency: 'USD', exchangeRate: 19000, unitPrice: 150, quantity: 1, amountIdr: 2850000 },
+          { description: 'DGR FEE TRUCKING', currency: 'USD', exchangeRate: 19000, unitPrice: 0, quantity: 1, amountIdr: 0 },
+          { description: 'DGR FEE', currency: 'USD', exchangeRate: 19000, unitPrice: 0, quantity: 1, amountIdr: 0 },
+        ],
+      },
+      {
+        id: `sec-customs-${Date.now()}`,
+        title: 'CUSTOM CLEARANCE',
+        columns: defaultInvoiceColumns.map((col) => ({ ...col })),
+        lines: [
+          { description: 'HANDLING', currency: 'IDR', exchangeRate: 1, unitPrice: 500000, quantity: 1, amountIdr: 500000 },
+          { description: 'TRUCKING', currency: 'IDR', exchangeRate: 1, unitPrice: 1100000, quantity: 1, amountIdr: 1100000 },
+          { description: 'EDI', currency: 'IDR', exchangeRate: 1, unitPrice: 150000, quantity: 1, amountIdr: 150000 },
+          { description: 'DOCUMENT FEE', currency: 'IDR', exchangeRate: 1, unitPrice: 300000, quantity: 1, amountIdr: 300000 },
+          { description: 'ADMINISTRATION FEE', currency: 'IDR', exchangeRate: 1, unitPrice: 150000, quantity: 1, amountIdr: 150000 },
+          { description: 'HAND OVER D/O', currency: 'IDR', exchangeRate: 1, unitPrice: 1000000, quantity: 1, amountIdr: 1000000 },
+          { description: 'LS KSO', currency: 'IDR', exchangeRate: 1, unitPrice: 500000, quantity: 1, amountIdr: 500000 },
+        ],
+      },
+    ];
+  }
+
+  return [{
+    id: `sec-${Date.now()}`,
+    title: job?.incoterm ? job.incoterm.toUpperCase() : 'CUSTOMS CLEARANCE',
+    columns: defaultInvoiceColumns.map((col) => ({ ...col })),
+    lines,
+  }];
 };
 
 const units = ['', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan', 'Sepuluh', 'Sebelas'];

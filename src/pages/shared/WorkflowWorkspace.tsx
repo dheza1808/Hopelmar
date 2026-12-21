@@ -64,7 +64,16 @@ const getLocalDateString = (date = new Date()) => (
 const createCashForm = () => ({
   expenseDate: getLocalDateString(),
   entryType: 'kredit' as PettyCashEntryType,
-  items: [{ description: '', quantity: 1, unitPrice: 0, category: 'Transport' as PettyCashCategory }],
+  items: [
+    { description: 'Transport ke Pelabuhan Tanjung Priok', quantity: 2, unitPrice: 225000, category: 'Transport' as PettyCashCategory },
+    { description: 'Konsumsi meeting operasional', quantity: 8, unitPrice: 45000, category: 'Konsumsi' as PettyCashCategory },
+    { description: 'Kertas A4 dan tinta printer', quantity: 3, unitPrice: 185000, category: 'ATK' as PettyCashCategory },
+    { description: 'Pembayaran listrik kantor', quantity: 1, unitPrice: 1250000, category: 'Listrik' as PettyCashCategory },
+    { description: 'Parkir kendaraan operasional', quantity: 4, unitPrice: 15000, category: 'Parkir' as PettyCashCategory },
+    { description: 'Kopi, teh, dan air minum pantry', quantity: 5, unitPrice: 78000, category: 'Pantry' as PettyCashCategory },
+    { description: 'Uang makan lembur tim operasional', quantity: 4, unitPrice: 50000, category: 'Uang Makan' as PettyCashCategory },
+    { description: 'Pembelian kebutuhan operasional lainnya', quantity: 1, unitPrice: 275000, category: 'Lain-lain' as PettyCashCategory },
+  ],
 });
 const getExpenseDate = (entry: Pick<PettyCashEntry, 'expenseDate' | 'createdAt'>) => {
   if (entry.expenseDate) return entry.expenseDate;
@@ -230,22 +239,22 @@ const isQuotationFormState = (value: unknown): value is Partial<QuotationFormSta
 );
 const createQuotationFormState = (customers: CustomerAccount[]): QuotationFormState => ({
   customerId: customers[0]?.id || '',
-  manualCustomerName: '',
-  manualCustomerAddress: '',
+  manualCustomerName: 'PT Sumber Alfaria Tbk',
+  manualCustomerAddress: 'Alfa Tower Lt. 12, Jl. Jalur Sutera Barat Kav. 7-9, Tangerang',
   customerType: 'regular',
-  salesPic: '',
-  rfqNo: '',
-  quotationNoMiddle: '',
-  incoterm: '',
-  serviceType: '',
-  cargoDescription: '',
-  origin: '',
-  destination: '',
-  totalSellingEst: 0,
-  totalCostEst: 0,
-  validUntil: '',
-  paymentTerms: customers[0]?.creditTerms || '',
-  notes: '',
+  salesPic: 'Yunita',
+  rfqNo: 'RFQ-SUMBER-ALFARIA-2026-001',
+  quotationNoMiddle: 'AIR-FREIGHT',
+  incoterm: 'CIF',
+  serviceType: 'Air Freight',
+  cargoDescription: 'General Cargo - 6 KG',
+  origin: 'Indonesia',
+  destination: 'China',
+  totalSellingEst: 15600000,
+  totalCostEst: 12480000,
+  validUntil: '2027-01-31',
+  paymentTerms: '30 Days after invoice',
+  notes: 'All rates are quoted for the above cargo and shipment route.',
   rateSections: createDefaultQuotationRateSections(),
 });
 const restoreQuotationFormState = (
@@ -1065,14 +1074,18 @@ export const WorkflowWorkspace: React.FC = () => {
     items: DebitNoteLineItem[];
   }>({
     jobId: '',
-    debitNoteNo: '',
-    attn: '',
-    awbNo: '',
-    pengajuanNo: '',
-    shipmentHeader: '',
+    debitNoteNo: 'HOL/DN/26/657',
+    attn: 'BAPAK RAGA',
+    awbNo: '160-14278950',
+    pengajuanNo: '000020HOP12920261124000430',
+    shipmentHeader: 'IM-AIR FREIGHT 6 KG JAS . IPC INFORMATION SYSTEMS . NEW YORK - JAKARTA',
     bankAccountKey: 'mandiri_idr',
-    stampFee: false,
-    items: [{ description: '', unitPrice: 0, quantity: 1, amount: 0 }],
+    stampFee: true,
+    items: [
+      { description: 'DEMURRAGE / STORAGE', unitPrice: 1250000, quantity: 2, amount: 2500000 },
+      { description: 'DO. THC FEE', unitPrice: 1750000, quantity: 1, amount: 1750000 },
+      { description: 'ADDITIONAL TRUCKING', unitPrice: 950000, quantity: 1, amount: 950000 },
+    ],
   });
   const [debitNotePage, setDebitNotePage] = useState(1);
   const [debitNoteStatusFilter, setDebitNoteStatusFilter] = useState<'all' | 'unpaid' | 'overdue' | 'paid'>('all');
