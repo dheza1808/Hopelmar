@@ -6108,7 +6108,7 @@ export const WorkflowWorkspace: React.FC = () => {
                 onClick={openCreateDeposit}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-red-800"
               >
-                <Plus className="h-3.5 w-3.5" /> + Tambah Data Deposit
+                <Plus className="h-3.5 w-3.5" /> Tambah Data Deposit
               </button>
             </div>
           </div>
