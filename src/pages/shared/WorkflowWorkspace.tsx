@@ -69,14 +69,7 @@ const createCashForm = () => ({
   expenseDate: getLocalDateString(),
   entryType: 'kredit' as PettyCashEntryType,
   items: [
-    { description: 'Transport ke Pelabuhan Tanjung Priok', quantity: 2, unitPrice: 225000, category: 'Transport' as PettyCashCategory },
-    { description: 'Konsumsi meeting operasional', quantity: 8, unitPrice: 45000, category: 'Konsumsi' as PettyCashCategory },
-    { description: 'Kertas A4 dan tinta printer', quantity: 3, unitPrice: 185000, category: 'ATK' as PettyCashCategory },
-    { description: 'Pembayaran listrik kantor', quantity: 1, unitPrice: 1250000, category: 'Listrik' as PettyCashCategory },
-    { description: 'Parkir kendaraan operasional', quantity: 4, unitPrice: 15000, category: 'Parkir' as PettyCashCategory },
-    { description: 'Kopi, teh, dan air minum pantry', quantity: 5, unitPrice: 78000, category: 'Pantry' as PettyCashCategory },
-    { description: 'Uang makan lembur tim operasional', quantity: 4, unitPrice: 50000, category: 'Uang Makan' as PettyCashCategory },
-    { description: 'Pembelian kebutuhan operasional lainnya', quantity: 1, unitPrice: 275000, category: 'Lain-lain' as PettyCashCategory },
+    { description: '', quantity: 0, unitPrice: 0, category: undefined as PettyCashCategory | undefined },
   ],
 });
 const getExpenseDate = (entry: Pick<PettyCashEntry, 'expenseDate' | 'createdAt'>) => {
@@ -6504,7 +6497,8 @@ export const WorkflowWorkspace: React.FC = () => {
                     <label className="text-xs font-semibold text-slate-600">
                       Pos Pengeluaran
                       <select
-                        value={item.category || 'Transport'}
+                        required
+                        value={item.category || ''}
                         onChange={(event) => setCashForm((current) => ({
                           ...current,
                           items: current.items.map((currentItem, itemIndex) => itemIndex === index
@@ -6513,6 +6507,7 @@ export const WorkflowWorkspace: React.FC = () => {
                         }))}
                         className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                       >
+                        <option value="" disabled>Pilih pos pengeluaran</option>
                         {PETTY_CASH_CATEGORIES.map((cat) => (
                           <option key={cat} value={cat}>{cat}</option>
                         ))}
@@ -6526,7 +6521,7 @@ export const WorkflowWorkspace: React.FC = () => {
                       min="0.01"
                       step="0.01"
                       type="number"
-                      value={item.quantity}
+                      value={item.quantity || ''}
                       onChange={(event) => setCashForm((current) => ({
                         ...current,
                         items: current.items.map((currentItem, itemIndex) => itemIndex === index
@@ -6569,7 +6564,7 @@ export const WorkflowWorkspace: React.FC = () => {
               type="button"
               onClick={() => setCashForm((current) => ({
                 ...current,
-                items: [...current.items, { description: '', quantity: 1, unitPrice: 0, category: 'Transport' }],
+                items: [...current.items, { description: '', quantity: 0, unitPrice: 0, category: undefined }],
               }))}
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
             >
@@ -6586,13 +6581,13 @@ export const WorkflowWorkspace: React.FC = () => {
           </div>
         </form>
         <section className="rounded-xl border border-slate-200 p-4 sm:p-5">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-            <div className="min-w-0">
-              <h3 className="text-sm font-bold text-slate-900">Laporan Kas Kecil</h3>
-              <p className="mt-1 text-xs text-slate-500">
-                Filter berdasarkan rentang bulan, rentang tanggal, atau harian, lalu klik Export PDF atau Export Excel (.xlsx).
-              </p>
-            </div>
+          <div className="mb-4">
+            <h3 className="text-sm font-bold text-slate-900">Laporan Kas Kecil</h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Filter berdasarkan rentang bulan, rentang tanggal, atau harian, lalu klik Export PDF atau Export Excel (.xlsx).
+            </p>
+          </div>
+          <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
             <div className="flex flex-wrap items-end gap-2">
               <label className="min-w-[140px] text-xs font-semibold text-slate-600">
                 Mode Filter
@@ -6665,6 +6660,8 @@ export const WorkflowWorkspace: React.FC = () => {
                   />
                 </label>
               )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 xl:flex-nowrap xl:justify-end">
               <button
                 type="button"
                 disabled={hasInvalidRange}

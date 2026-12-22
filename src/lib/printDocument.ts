@@ -43,11 +43,22 @@ const escapeHtml = (value: string) => value
   .replace(/'/g, '&#39;');
 
 const openPrintWindow = (title: string, content: string, styles: string) => {
-  const printWindow = window.open('', '_blank');
-  if (!printWindow) throw new Error('Jendela cetak diblokir browser. Izinkan pop-up lalu coba lagi.');
-
-  printWindow.document.open();
-  printWindow.document.write(`<!doctype html>
+  const printFrame = document.createElement('iframe');
+  printFrame.title = title;
+  printFrame.setAttribute('aria-hidden', 'true');
+  printFrame.tabIndex = -1;
+  Object.assign(printFrame.style, {
+    position: 'fixed',
+    left: '-10000px',
+    top: '0',
+    width: '100vw',
+    height: '100vh',
+    border: '0',
+    opacity: '0',
+    pointerEvents: 'none',
+    zIndex: '-1',
+  });
+  printFrame.srcdoc = `<!doctype html>
     <html lang="id">
       <head>
         <meta charset="utf-8">
@@ -61,29 +72,38 @@ const openPrintWindow = (title: string, content: string, styles: string) => {
           ${styles}
         </style>
       </head>
-      <body>${content}
-        <script>
-          (function () {
-            var printed = false;
-            function triggerPrint() {
-              if (printed) return;
-              printed = true;
-              window.focus();
-              window.print();
-            }
-            window.addEventListener('load', function () {
-              var ready = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
-              ready.then(function () {
-                setTimeout(triggerPrint, 120);
-              }).catch(function () {
-                setTimeout(triggerPrint, 120);
-              });
-            });
-          })();
-        </script>
-      </body>
-    </html>`);
-  printWindow.document.close();
+      <body>${content}</body>
+    </html>`;
+
+  printFrame.addEventListener('load', () => {
+    const printWindow = printFrame.contentWindow;
+    const printDocument = printFrame.contentDocument;
+    if (!printWindow || !printDocument) {
+      printFrame.remove();
+      throw new Error('Dokumen cetak tidak dapat dimuat.');
+    }
+
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      printFrame.remove();
+    };
+    printWindow.addEventListener('afterprint', cleanup, { once: true });
+
+    const triggerPrint = () => {
+      window.setTimeout(() => {
+        try {
+          printWindow.print();
+        } finally {
+          cleanup();
+        }
+      }, 120);
+    };
+    const fontsReady = printDocument.fonts?.ready ?? Promise.resolve();
+    Promise.resolve(fontsReady).then(triggerPrint, triggerPrint);
+  }, { once: true });
+  document.body.appendChild(printFrame);
 };
 
 const formatDate = (value: string) => {
@@ -660,8 +680,8 @@ const fmDocumentBaseStyles = `
   .bk-val { width: 67%; }
   .bold { font-weight: 700; }
   .bank-note { margin-top: 6px; font-size: 8px; color: #404040; text-align: center; line-height: 1.3; }
-  .sig-block { margin-top: 16px; margin-left: 16px; width: 190px; text-align: center; page-break-inside: avoid; }
-  .sig-block p { margin: 0 0 46px; font-size: 10.5px; font-weight: 700; }
+  .sig-block { margin-top: 24px; margin-left: 0; width: 190px; text-align: left; page-break-inside: avoid; }
+  .sig-block p { margin: 0 0 56px; font-size: 10.5px; font-weight: 700; }
   .sig-block strong { font-size: 10.5px; font-weight: 700; }
   @media print { tr, .bank-box, .sig-block { page-break-inside: avoid; } }
 `;
@@ -1100,9 +1120,9 @@ export const printSoaDocument = (soa: {
 
       ${hopelmarBankBoxHtml(true)}
 
-      <div class="sig-block" style="margin-left:0;text-align:left;">
-        <p style="font-weight:400;">Best Regards,</p>
-        <strong style="font-weight:400;">NEDDI ELMAR</strong>
+      <div class="sig-block">
+        <p>Best Regards,</p>
+        <strong>NEDDI ELMAR</strong>
       </div>
 
     </main>`;
