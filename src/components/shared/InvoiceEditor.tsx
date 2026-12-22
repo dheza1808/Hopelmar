@@ -974,8 +974,13 @@ export const InvoiceEditor: React.FC<InvoiceEditorProps> = ({
                 }}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
               >
-                <option value="USD">USD</option>
-                <option value="IDR">IDR</option>
+                <option value="USD">USD — US Dollar</option>
+                <option value="IDR">IDR — Indonesian Rupiah</option>
+                {currencyOptions
+                  .filter((c) => c.code !== 'USD' && c.code !== 'IDR')
+                  .map((c) => (
+                    <option key={c.code} value={c.code}>{c.code} — {c.label}</option>
+                  ))}
               </select>
             </label>
             <label className="font-semibold text-slate-700">

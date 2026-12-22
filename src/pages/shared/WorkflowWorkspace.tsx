@@ -764,6 +764,7 @@ export const WorkflowWorkspace: React.FC = () => {
   const [manualInvoiceResetKey, setManualInvoiceResetKey] = useState(0);
   const [invoiceEditorTarget, setInvoiceEditorTarget] = useState<{ mode: 'create'; job: Job } | { mode: 'edit'; invoice: Invoice } | null>(null);
   const [soaCustomerFilter, setSoaCustomerFilter] = useState('');
+  const [soaManualCustomer, setSoaManualCustomer] = useState('');
   const [soaAsOfDate, setSoaAsOfDate] = useState(getLocalDateString());
   const [soaPage, setSoaPage] = useState(1);
   const [soaStatusFilter, setSoaStatusFilter] = useState<'all' | 'overdue' | 'current'>('all');
@@ -5495,11 +5496,14 @@ export const WorkflowWorkspace: React.FC = () => {
     const unpaidInvoices = invoices.filter((inv) => inv.outstandingBalance > 0);
     const customerNames = Array.from(new Set(unpaidInvoices.map((inv) => inv.customerName)))
       .sort((a, b) => a.localeCompare(b, 'id'));
-    const selectedCustomerName = soaCustomerFilter && customerNames.includes(soaCustomerFilter)
-      ? soaCustomerFilter
-      : customerNames[0] || '';
+    const isManualSoaCustomer = soaCustomerFilter === '__other__';
+    const selectedCustomerName = isManualSoaCustomer
+      ? soaManualCustomer.trim()
+      : (soaCustomerFilter && customerNames.includes(soaCustomerFilter)
+          ? soaCustomerFilter
+          : customerNames[0] || '');
     const selectedCustomer = customers.find((c) => c.companyName === selectedCustomerName);
-    const soaData = selectedCustomerName
+    const soaData = (selectedCustomerName || isManualSoaCustomer)
       ? buildCustomerSoaData(selectedCustomerName, invoices, debitNotes, soaAsOfDate, selectedCustomer)
       : null;
     const soaSearchTerm = soaSearch.trim().toLocaleLowerCase('id');
@@ -5543,9 +5547,13 @@ export const WorkflowWorkspace: React.FC = () => {
                 <label className="text-xs font-semibold text-slate-700">
                   Pilih Customer (TO)
                   <select
-                    value={selectedCustomerName}
+                    value={isManualSoaCustomer ? '__other__' : selectedCustomerName}
                     onChange={(e) => {
-                      setSoaCustomerFilter(e.target.value);
+                      const nextValue = e.target.value;
+                      setSoaCustomerFilter(nextValue);
+                      if (nextValue !== '__other__') {
+                        setSoaManualCustomer('');
+                      }
                       setSoaAttnOverride('');
                       setSoaPage(1);
                     }}
@@ -5554,7 +5562,20 @@ export const WorkflowWorkspace: React.FC = () => {
                     {customerNames.map((name) => (
                       <option key={name} value={name}>{name}</option>
                     ))}
+                    <option value="__other__">Lainnya (Input Manual)</option>
                   </select>
+                  {isManualSoaCustomer && (
+                    <input
+                      type="text"
+                      value={soaManualCustomer}
+                      onChange={(e) => {
+                        setSoaManualCustomer(e.target.value);
+                        setSoaPage(1);
+                      }}
+                      placeholder="Ketik nama customer manual..."
+                      className="mt-2 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    />
+                  )}
                 </label>
                 <label className="text-xs font-semibold text-slate-700">
                   ATTN (PIC Customer)
